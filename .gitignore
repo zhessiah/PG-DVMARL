@@ -1,5 +1,6 @@
-# Experimental outputs, checkpoints, logs, and history files
+# Experimental outputs, checkpoints, logs, media, and history files
 outputs/
+tsg_visual_suite/
 logs/
 *.log
 *.pt
@@ -7,6 +8,8 @@ logs/
 *.ckpt
 *.npy
 *.npz
+*.gif
+*.mp4
 metrics_history.json
 scheduler_status.json
 best_config_selection.json
