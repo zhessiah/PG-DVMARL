@@ -235,10 +235,11 @@ def _build_wxg_queue(run_root: str, log_dir: str) -> List[Dict[str, Any]]:
             _baseline_job(run_root, log_dir, f"x1_stress125_matd3_s{sd}", "X1_matd3_33", "matd3_lag", cfg33_st125, sd, 400, f"x1_stress125/matd3_lag_s{sd}", "ieee33")
         )
 
-    # X2: Priority 2 — Multi-Season Baselines (36 runs x 400 ep)
+    # X2: Priority 2 — Lightweight Multi-Season Baselines (27 runs x 400 ep;
+    # heavy matd3_lag multi-season runs are offloaded to wansen for balanced completion ETA)
     for season in ("summer_overvoltage", "cloudy_volatile", "winter_duck_ev"):
         cpath = os.path.join(V5_CFG_DIR, f"ieee33_{season}.yaml")
-        for alg in ("matd3_lag", "safety_layer", "mappo_lag", "dgppo"):
+        for alg in ("safety_layer", "mappo_lag", "dgppo"):
             for sd in (42, 43, 44):
                 jobs.append(
                     _baseline_job(run_root, log_dir, f"x2_ms_{season}_{alg}_s{sd}", "X2_ms_base33", alg, cpath, sd, 400, f"x2_multiseason33/{season}_{alg}_s{sd}", "ieee33")
