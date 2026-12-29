@@ -105,15 +105,15 @@ def _extract_estep_telemetry(
             delta_band=agent.delta_band,
         )
     return {
-        "a_raw": a_raw[0].cpu().numpy().astype(np.float32),
-        "z_quantiles": z_sorted[0].cpu().numpy().astype(np.float32),
+        "a_raw": a_raw[0].detach().cpu().numpy().astype(np.float32),
+        "z_quantiles": z_sorted[0].detach().cpu().numpy().astype(np.float32),
         "b_cvar": b_cvar[0].detach().cpu().numpy().astype(np.float32),
         "u_r": u_r[0].detach().cpu().numpy().astype(np.float32),
         "u_b": u_b[0].detach().cpu().numpy().astype(np.float32),
-        "d_star": d_star[0].cpu().numpy().astype(np.float32),
-        "sigma_loc": sigma_loc[0].cpu().numpy().astype(np.float32),
-        "lambda_i": lam_i[0].cpu().numpy().astype(np.float32),
-        "eta_i": eta_i[0].cpu().numpy().astype(np.float32),
+        "d_star": d_star[0].detach().cpu().numpy().astype(np.float32),
+        "sigma_loc": sigma_loc[0].detach().cpu().numpy().astype(np.float32),
+        "lambda_i": lam_i[0].detach().cpu().numpy().astype(np.float32),
+        "eta_i": eta_i[0].detach().cpu().numpy().astype(np.float32),
     }
 
 
@@ -871,6 +871,7 @@ def run_exp3_gat_attention_and_contingency(
 def _collect_sensitivity_summary(v4_dir: str) -> Dict[str, Any]:
     """Aggregate all P3 sensitivity training metrics (3 seeds each) into plotting structure."""
     sens_root = os.path.join(v4_dir, "p3_sensitivity33")
+
     def _read_group(names: List[str], x_vals: List[float], fallback_g10: bool = True) -> Dict[str, List[float]]:
         out: Dict[str, List[float]] = {
             "x": x_vals, "vvr_mean": [], "vvr_std": [], "cost_mean": [], "cost_std": [], "viol_mean": [], "viol_std": []
@@ -893,8 +894,8 @@ def _collect_sensitivity_summary(v4_dir: str) -> Dict[str, Any]:
                 if sub:
                     tail = sub[-3:]
                     vv.append(100.0 * float(np.mean([r["eval_vvr"] for r in tail])))
-                    cc.append(float(np.mean([r["eval_cost"] for r in tail])))
-                    cv.append(float(mh[-1]["cum_train_viol"] if int(mh[-1].get("episode", 0)) <= 420 else sub[-1].get("cum_train_viol", 0.0)))
+                    cc.append(float(np.mean([r.get("eval_daily_cost_usd", r.get("ep_cost_usd", 0.0)) for r in tail])))
+                    cv.append(float(sub[-1].get("cum_train_violations", 0.0)))
             out["vvr_mean"].append(float(np.mean(vv)) if vv else float("nan"))
             out["vvr_std"].append(float(np.std(vv)) if vv else float("nan"))
             out["cost_mean"].append(float(np.mean(cc)) if cc else float("nan"))
@@ -914,8 +915,8 @@ def _collect_sensitivity_summary(v4_dir: str) -> Dict[str, Any]:
             if sub:
                 tail = sub[-3:]
                 mc_v.append(100.0 * float(np.mean([r["eval_vvr"] for r in tail])))
-                mc_c.append(float(np.mean([r["eval_cost"] for r in tail])))
-                mc_cv.append(float(sub[-1].get("cum_train_viol", 0.0)))
+                mc_c.append(float(np.mean([r.get("eval_daily_cost_usd", r.get("ep_cost_usd", 0.0)) for r in tail])))
+                mc_cv.append(float(sub[-1].get("cum_train_violations", 0.0)))
 
     cvar_grp = _read_group(["sens_cvar80", "sens_cvar90", "g10_ref", "sens_cvar99"], [0.80, 0.90, 0.95, 0.99])
     if mc_v:
@@ -938,30 +939,43 @@ def _collect_sensitivity_summary(v4_dir: str) -> Dict[str, Any]:
     }
 
 
-def _collect_learning_curves(run_dirs: List[str], max_ep: int = 800) -> Dict[str, List[float]]:
-    """Aggregate (episode, eval_vvr, eval_cost) mean/std curves across seeds."""
-    by_ep_v: Dict[int, List[float]] = {}
-    by_ep_c: Dict[int, List[float]] = {}
+def _collect_learning_curves(run_dirs: List[str], max_ep: int = 800, bin_size: int = 20) -> Dict[str, List[float]]:
+    """Aggregate binned training VVR (%) and daily cost ($) mean/std curves apples-to-apples across seeds."""
+    by_bin_v: Dict[int, List[float]] = {}
+    by_bin_c: Dict[int, List[float]] = {}
     for d in run_dirs:
         mh_p = os.path.join(d, "metrics_history.json")
         if not os.path.exists(mh_p):
             continue
         mh = json.load(open(mh_p, "r", encoding="utf-8"))
+        # Prefer deterministic eval_vvr if present across runs? No: baselines only log ep_viol_steps,
+        # so bin ep_viol_steps/96 consistently for apples-to-apples training convergence curves.
+        acc_v: Dict[int, List[float]] = {}
+        acc_c: Dict[int, List[float]] = {}
         for r in mh:
             ep = int(r.get("episode", 0))
             if ep <= 0 or ep > max_ep:
                 continue
-            if "eval_vvr" in r:
-                by_ep_v.setdefault(ep, []).append(100.0 * float(r["eval_vvr"]))
-            if "eval_cost" in r:
-                by_ep_c.setdefault(ep, []).append(float(r["eval_cost"]))
-    eps = sorted(by_ep_v.keys())
+            b_ep = int(min(max_ep, math.ceil(ep / float(bin_size)) * bin_size))
+            if "ep_viol_steps" in r:
+                acc_v.setdefault(b_ep, []).append(100.0 * float(r["ep_viol_steps"]) / 96.0)
+            elif "eval_vvr" in r:
+                acc_v.setdefault(b_ep, []).append(100.0 * float(r["eval_vvr"]))
+            if "ep_cost_usd" in r:
+                acc_c.setdefault(b_ep, []).append(float(r["ep_cost_usd"]))
+            elif "eval_daily_cost_usd" in r:
+                acc_c.setdefault(b_ep, []).append(float(r["eval_daily_cost_usd"]))
+        for b_ep, vs in acc_v.items():
+            by_bin_v.setdefault(b_ep, []).append(float(np.mean(vs)))
+        for b_ep, cs in acc_c.items():
+            by_bin_c.setdefault(b_ep, []).append(float(np.mean(cs)))
+    eps = sorted(by_bin_v.keys())
     return {
         "episodes": eps,
-        "vvr_mean": [float(np.mean(by_ep_v[e])) for e in eps],
-        "vvr_std": [float(np.std(by_ep_v[e])) for e in eps],
-        "cost_mean": [float(np.mean(by_ep_c[e])) for e in eps if e in by_ep_c],
-        "cost_std": [float(np.std(by_ep_c[e])) for e in eps if e in by_ep_c],
+        "vvr_mean": [float(np.mean(by_bin_v[e])) for e in eps],
+        "vvr_std": [float(np.std(by_bin_v[e])) for e in eps],
+        "cost_mean": [float(np.mean(by_bin_c[e])) for e in eps if e in by_bin_c],
+        "cost_std": [float(np.std(by_bin_c[e])) for e in eps if e in by_bin_c],
     }
 
 

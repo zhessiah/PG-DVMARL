@@ -67,7 +67,7 @@ def _discover_checkpoints(v4_dir: str) -> Tuple[Dict[str, str], Dict[str, str]]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="IEEE TSG Visual Analytics & Dynamic Simulation Suite")
-    parser.add_argument("--stage", type=str, default="all", choices=["all", "telemetry", "plots", "animations"])
+    parser.add_argument("--stage", type=str, default="all", choices=["all", "telemetry", "exp4", "plots", "animations"])
     parser.add_argument("--v4-dir", type=str, required=True)
     parser.add_argument("--cfg33", type=str, default="")
     parser.add_argument("--cfg123", type=str, default="")
@@ -104,6 +104,7 @@ def main() -> None:
         run_exp1_ieee33_24h_deep_telemetry(cfg33, ckpt33, args.out_dir, device=device, seed=args.seed)
         run_exp2_pq_shield_and_em_landscape(cfg33, ckpt33.get("pg", ""), args.out_dir, device=device, seed=args.seed)
         run_exp3_gat_attention_and_contingency(cfg33, ckpt33, args.out_dir, device=device, seed=args.seed)
+    if args.stage in ("all", "telemetry", "exp4"):
         run_exp4_campaign_synthesis_and_ieee123(
             args.v4_dir, cfg33, cfg123, ckpt123, args.out_dir, device=device, seed=args.seed
         )

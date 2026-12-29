@@ -297,8 +297,8 @@ def plot_fig1_ieee33_spatial(out_dir: str) -> Dict[str, str]:
     t_ev = 79  # 19:45 peak EV charging surge
     t_pv = 50  # 12:30 peak solar irradiance
 
-    fig = plt.figure(figsize=(11.2, 6.8))
-    gs = gridspec.GridSpec(2, 2, height_ratios=[1.15, 1.0], hspace=0.34, wspace=0.22)
+    fig = plt.figure(figsize=(11.2, 7.1))
+    gs = gridspec.GridSpec(2, 2, height_ratios=[1.15, 1.0], hspace=0.40, wspace=0.22, top=0.88)
 
     ax_a = fig.add_subplot(gs[0, 0])
     base_key = "safety_layer" if "safety_layer" in runs else "droop"
@@ -325,7 +325,7 @@ def plot_fig1_ieee33_spatial(out_dir: str) -> Dict[str, str]:
     )
 
     # Shared colorbar across top row
-    cax = fig.add_axes([0.30, 0.515, 0.40, 0.018])
+    cax = fig.add_axes([0.30, 0.495, 0.40, 0.017])
     sm = plt.cm.ScalarMappable(cmap=cmap, norm=norm)
     sm.set_array([])
     cb = fig.colorbar(sm, cax=cax, orientation="horizontal")
@@ -333,7 +333,7 @@ def plot_fig1_ieee33_spatial(out_dir: str) -> Dict[str, str]:
     cb.ax.axvline(0.95, color="#111111", lw=1.1, ls="--")
     cb.ax.axvline(1.05, color="#111111", lw=1.1, ls="--")
 
-    # Legend strip for DER symbols
+    # Shared horizontal legend strip for DER symbols (clears buses 26..30)
     handles_sym = [
         plt.Line2D([0], [0], marker="^", color="w", label="PV", markerfacecolor="#95A5A6", markeredgecolor="#111", markersize=6.5),
         plt.Line2D([0], [0], marker="s", color="w", label="BESS", markerfacecolor="#95A5A6", markeredgecolor="#111", markersize=6.2),
@@ -341,7 +341,7 @@ def plot_fig1_ieee33_spatial(out_dir: str) -> Dict[str, str]:
         plt.Line2D([0], [0], marker="o", color="w", label="Violated (<0.95 / >1.05)", markerfacecolor="none", markeredgecolor="#C0392B", markeredgewidth=1.6, markersize=8.5),
         plt.Line2D([0], [0], color="#AEB6BF", ls="--", lw=1.2, label="Open Tie Switch"),
     ]
-    ax_a.legend(handles=handles_sym, loc="lower left", ncol=3, fontsize=6.2, frameon=True, handletextpad=0.3, columnspacing=0.6)
+    fig.legend(handles=handles_sym, loc="upper center", bbox_to_anchor=(0.5, 0.955), ncol=5, fontsize=6.8, frameon=True, handletextpad=0.4, columnspacing=1.1)
 
     # (c) 3-Phase Voltage Profile vs Cumulative Electrical Impedance Distance
     ax_c = fig.add_subplot(gs[1, 0])
@@ -396,7 +396,7 @@ def plot_fig1_ieee33_spatial(out_dir: str) -> Dict[str, str]:
     ax_d.set_ylim(0, max(2.25, float(np.nanmax([vuf_dr.max(), vuf_sl.max(), vuf_pg.max()]) * 1.15)))
     ax_d.legend(loc="upper left", ncol=2, fontsize=6.6)
 
-    fig.suptitle("Spatial Unbalanced Power-Flow Anatomy on 3-Phase IEEE 33-Bus Feeder", fontsize=11.0, fontweight="bold", y=0.99)
+    fig.suptitle("Spatial Unbalanced Power-Flow Anatomy on 3-Phase IEEE 33-Bus Feeder", fontsize=11.0, fontweight="bold", y=0.995)
     return _save_fig(fig, out_dir, "fig1_ieee33_spatial_topology_and_distance_profile")
 
 
@@ -429,16 +429,25 @@ def plot_fig2_viability_trap(out_dir: str) -> Dict[str, str]:
             continue
         lbl = METHOD_KEY_TO_LABEL[k]
         col = METHOD_COLORS[lbl]
-        lw = 2.0 if k == "pg_dvmarl" else (1.4 if k == "ac_opf" else 1.2)
+        if k == "droop":
+            lw, alpha, zo = 0.85, 0.40, 1
+        elif k == "pg_dvmarl":
+            lw, alpha, zo = 2.0, 1.0, 5
+        elif k == "ac_opf":
+            lw, alpha, zo = 1.4, 0.95, 4
+        else:
+            lw, alpha, zo = 1.2, 0.90, 3
         ls = "--" if k == "ac_opf" else ("-" if k in ("pg_dvmarl", "admm") else "-.")
-        ax.plot(hrs, runs[k]["v_min_env"], color=col, lw=lw, ls=ls, label=lbl if k != "ac_opf" else "AC-OPF (Oracle)")
-        ax.plot(hrs, runs[k]["v_max_env"], color=col, lw=lw * 0.85, ls=ls, alpha=0.85)
+        ax.plot(hrs, runs[k]["v_min_env"], color=col, lw=lw, ls=ls, alpha=alpha, zorder=zo, label=lbl if k != "ac_opf" else "AC-OPF (Oracle)")
+        ax.plot(hrs, runs[k]["v_max_env"], color=col, lw=lw * 0.85, ls=ls, alpha=alpha * 0.9, zorder=zo)
     ax.fill_between(hrs, runs["pg_dvmarl"]["v_min_env"], runs["pg_dvmarl"]["v_max_env"], color=METHOD_COLORS["PG-DVMARL"], alpha=0.14)
-    ax.text(13.6, 1.056, "Cloud Transients", ha="center", fontsize=6.8, color="#1B4F72", fontweight="bold")
-    ax.text(20.0, 1.056, "Evening EV Surge & Peak TOU ($0.28/kWh)", ha="center", fontsize=6.8, color="#922B21", fontweight="bold")
+    ax.text(13.6, 1.060, "Cloud Transients", ha="center", fontsize=6.8, color="#1B4F72", fontweight="bold",
+            bbox=dict(boxstyle="round,pad=0.18", fc="white", ec="none", alpha=0.88), zorder=8)
+    ax.text(20.0, 1.060, "Evening EV Surge & Peak TOU ($0.28/kWh)", ha="center", fontsize=6.8, color="#922B21", fontweight="bold",
+            bbox=dict(boxstyle="round,pad=0.18", fc="white", ec="none", alpha=0.88), zorder=8)
     ax.set_ylabel("Nodal $[V_{\\min}, V_{\\max}]$ (p.u.)")
     ax.set_title("(a) 24-Hour Three-Phase Feeder Voltage Envelope Across Controllers")
-    ax.set_ylim(0.905, 1.068)
+    ax.set_ylim(0.905, 1.072)
     ax.legend(loc="lower left", ncol=3, fontsize=6.8)
 
     # (b) BESS SoC Pre-Positioning
@@ -470,9 +479,14 @@ def plot_fig2_viability_trap(out_dir: str) -> Dict[str, str]:
             continue
         lbl = METHOD_KEY_TO_LABEL[k]
         col = METHOD_COLORS[lbl]
-        lw = 2.0 if k == "pg_dvmarl" else 1.25
+        if k == "droop":
+            lw, alpha, zo = 0.85, 0.40, 1
+        elif k == "pg_dvmarl":
+            lw, alpha, zo = 2.0, 1.0, 5
+        else:
+            lw, alpha, zo = 1.25, 0.92, 3
         ls = "--" if k == "ac_opf" else "-"
-        ax.plot(hrs, runs[k]["theta_hs"], color=col, lw=lw, ls=ls, label=lbl)
+        ax.plot(hrs, runs[k]["theta_hs"], color=col, lw=lw, ls=ls, alpha=alpha, zorder=zo, label=lbl)
     ax.plot(hrs, runs["pg_dvmarl"]["theta_oil"], color="#C0392B", lw=1.0, ls=":", alpha=0.8, label="PG Top-Oil $\\theta_{\\mathrm{oil}}$")
     ax.set_ylabel("Temp. ($^\\circ$C)")
     ax.set_title("(c) IEEE C57.91 Substation Transformer Hot-Spot $\\theta_{\\mathrm{hs}}(t)$ and Top-Oil $\\theta_{\\mathrm{oil}}(t)$")
@@ -508,7 +522,8 @@ def plot_fig2_viability_trap(out_dir: str) -> Dict[str, str]:
 
     h1, l1 = ax.get_legend_handles_labels()
     h2, l2 = ax_t.get_legend_handles_labels()
-    ax.legend(h1 + h2, l1 + l2, loc="upper left", ncol=3, fontsize=6.1)
+    ax.set_ylim(min(-0.20, float(q10.min()) - 0.015), max(0.045, float(q99.max()) + 0.045))
+    ax.legend(h1 + h2, l1 + l2, loc="upper left", ncol=4, fontsize=5.8)
     ax.set_ylabel("Safety Barrier $B(t)$")
     ax.set_xlabel("Time of Day (Hours, $\\Delta t$ = 15 min)")
     ax.set_title("(d) 64-Quantile Distributional Safety Fan, $\\mathrm{CVaR}_{0.95}$ Barrier vs. Scalar HJI, and Smooth E-Step Gate")
@@ -544,7 +559,7 @@ def plot_fig3_pq_and_em(out_dir: str) -> Dict[str, str]:
     proj = d["probe_proj"][t_idx]
     hr_str = f"{(t_idx * 15)//60:02d}:{(t_idx * 15)%60:02d}"
 
-    fig, axes = plt.subplots(1, 3, figsize=(12.2, 4.0), gridspec_kw={"wspace": 0.30})
+    fig, axes = plt.subplots(1, 3, figsize=(13.8, 4.2), gridspec_kw={"wspace": 0.48})
 
     # (a) Physical (P, Q) capability circle + KKT half-spaces
     ax = axes[0]
@@ -730,8 +745,8 @@ def plot_fig5_transient_and_7day(v4_dir: str, out_dir: str) -> Dict[str, str]:
     trajs7 = json.load(open(trajs_p, "r", encoding="utf-8")) if os.path.exists(trajs_p) else {}
     hrs = np.arange(96) * 0.25
 
-    fig = plt.figure(figsize=(11.2, 7.6))
-    gs = gridspec.GridSpec(3, 1, height_ratios=[1.05, 0.90, 1.15], hspace=0.34)
+    fig = plt.figure(figsize=(11.2, 7.9))
+    gs = gridspec.GridSpec(3, 1, height_ratios=[1.05, 0.90, 1.15], hspace=0.42)
 
     # (a) Cascading N-1 Fault & DER Plug-and-Play voltage trace
     ax0 = fig.add_subplot(gs[0])
@@ -740,17 +755,24 @@ def plot_fig5_transient_and_7day(v4_dir: str, out_dir: str) -> Dict[str, str]:
     ax0.axhline(1.05, color="#2C3E50", ls="--", lw=0.9)
     ax0.axvline(8.0, color="#00A6D6", ls="--", lw=1.4)
     ax0.axvspan(11.5, 16.0, color="#FDEBD0", alpha=0.45)
-    ax0.text(8.08, 1.056, "$N-1$: L_7_8 open,\ntie1 (8-21) closed", fontsize=6.4, color="#0E6251", fontweight="bold", va="top")
-    ax0.text(13.75, 1.056, "25% DER Dropout\n(Hot Reconnect 16:00)", ha="center", fontsize=6.4, color="#9C640C", fontweight="bold", va="top")
+    ax0.text(8.15, 1.060, "$N-1$: L_7_8 open,\ntie1 (8-21) closed", fontsize=6.4, color="#0E6251", fontweight="bold", va="top",
+             bbox=dict(boxstyle="round,pad=0.18", fc="white", ec="#00A6D6", alpha=0.90, lw=0.6), zorder=8)
+    ax0.text(13.75, 1.060, "25% DER Dropout\n(Hot Reconnect 16:00)", ha="center", fontsize=6.4, color="#9C640C", fontweight="bold", va="top",
+             bbox=dict(boxstyle="round,pad=0.18", fc="white", ec="#D68910", alpha=0.90, lw=0.6), zorder=8)
 
     for k in ("droop", "safety_layer", "pg_dvmarl"):
         if k not in cont:
             continue
         lbl = METHOD_KEY_TO_LABEL[k]
         col = METHOD_COLORS[lbl]
-        lw = 2.0 if k == "pg_dvmarl" else 1.25
-        ax0.plot(hrs, cont[k]["v_min_env"], color=col, lw=lw, label=lbl)
-        ax0.plot(hrs, cont[k]["v_max_env"], color=col, lw=lw * 0.85, alpha=0.85)
+        if k == "droop":
+            lw, alpha, zo = 0.85, 0.38, 1
+        elif k == "pg_dvmarl":
+            lw, alpha, zo = 2.0, 1.0, 5
+        else:
+            lw, alpha, zo = 1.25, 0.90, 3
+        ax0.plot(hrs, cont[k]["v_min_env"], color=col, lw=lw, alpha=alpha, zorder=zo, label=lbl)
+        ax0.plot(hrs, cont[k]["v_max_env"], color=col, lw=lw * 0.85, alpha=alpha * 0.9, zorder=zo)
     ax0.set_ylabel("Nodal $[V_{\\min}, V_{\\max}]$ (p.u.)")
     ax0.set_title("(a) Cascading Zero-Shot Contingency: Mid-Day $N-1$ Reconfiguration + 25% DER Plug-and-Play")
     ax0.set_xlim(0, 23.75)
@@ -828,11 +850,19 @@ def plot_fig6_pareto_raincloud_ablation_radar(v4_dir: str, out_dir: str) -> Dict
     opf_c = np.array(res["AC-OPF (Oracle)"]["viability_trap"]["daily_cost_usd"], dtype=float)
     opf_mu = float(opf_c.mean())
 
-    fig = plt.figure(figsize=(11.6, 8.2))
-    gs = gridspec.GridSpec(2, 2, hspace=0.36, wspace=0.28)
+    fig = plt.figure(figsize=(11.8, 8.6))
+    gs = gridspec.GridSpec(2, 2, hspace=0.44, wspace=0.30)
 
     # (a) Safety-Economy-Latency Pareto Bubble Frontier
     ax_a = fig.add_subplot(gs[0, 0])
+    bubble_offsets = {
+        "PG-DVMARL": (4, 14),
+        "Distributed ADMM": (0, 18),
+        "Single-Step Safety Layer": (-4, 24),
+        "MAPPO-Lagrangian": (4, 15),
+        "DGPPO (5x)": (-12, 16),
+        "DGPPO (1x)": (6, 16),
+    }
     for m_name, d_sc in res.items():
         if m_name == "AC-OPF (Oracle)" or "viability_trap" not in d_sc:
             continue
@@ -846,12 +876,13 @@ def plot_fig6_pareto_raincloud_ablation_radar(v4_dir: str, out_dir: str) -> Dict
         col = METHOD_COLORS.get(m_name, "#555555")
         sz = 65.0 + 48.0 * np.log1p(max(0.0, lat)) * 4.0
         ax_a.scatter([gap], [vvr], s=sz, color=col, alpha=0.84, edgecolors="#111111", lw=0.9, zorder=4)
-        dy_off = 2.6 if m_name != "PG-DVMARL" else 2.2
-        dx_off = 0.0 if m_name != "Distributed ADMM" else 2.5
+        ox, oy = bubble_offsets.get(m_name, (0, 16))
         ax_a.annotate(
-            f"{m_name}\n({lat:.2f} ms)", xy=(gap, vvr), xytext=(gap + dx_off, vvr + dy_off),
+            f"{m_name}\n({lat:.2f} ms)", xy=(gap, vvr), xytext=(ox, oy), textcoords="offset points",
             ha="center", fontsize=6.2, fontweight="bold" if m_name == "PG-DVMARL" else "normal",
             color=col if m_name == "PG-DVMARL" else "#2C3E50",
+            bbox=dict(boxstyle="round,pad=0.14", fc="white", ec="none", alpha=0.78),
+            zorder=6,
         )
     ax_a.scatter([0.0], [0.0], s=120, marker="*", color=METHOD_COLORS["AC-OPF (Oracle)"], edgecolors="#111", zorder=5, label="AC-OPF Oracle (52 ms)")
     ax_a.set_xlabel("Economic Cost Gap vs. AC-OPF Oracle (%)  [← Better]")
@@ -911,8 +942,16 @@ def plot_fig6_pareto_raincloud_ablation_radar(v4_dir: str, out_dir: str) -> Dict
     ax_c.bar(xa - w, v_sh, width=w, yerr=e_sh, capsize=2, color="#C0392B", alpha=0.88, edgecolor="#78281F", lw=0.7, label="Viability Trap (Shielded)")
     ax_c.bar(xa, v_un, width=w, yerr=e_un, capsize=2, color="#E67E22", alpha=0.85, edgecolor="#935116", lw=0.7, label="Viability Trap (Unshielded Actor)")
     ax_c.bar(xa + w, v_n1, width=w, yerr=e_n1, capsize=2, color="#2980B9", alpha=0.85, edgecolor="#1B4F72", lw=0.7, label="$N-1$ Reconfig (Zero-Shot)")
+    compact_ab_map = {
+        "PG-DVMARL (Full)": "PG-DVMARL\n(Full)",
+        "w/o Distributional CVaR": "w/o Dist.\nCVaR",
+        "w/o Lower Truncation": "w/o Lower\nTrunc.",
+        "w/o E-M Projection": "w/o E-M\nProj.",
+        "w/o Impedance Bias": "w/o Imped.\nBias",
+        "w/o Shield Penalty": "w/o Shield\nPenalty",
+    }
     ax_c.set_xticks(xa)
-    ax_c.set_xticklabels([n.replace("w/o ", "w/o\n").replace("PG-DVMARL (Full)", "PG-DVMARL\n(Full)") for n in ab_names], fontsize=6.4)
+    ax_c.set_xticklabels([compact_ab_map.get(n, n.replace("w/o ", "w/o\n")) for n in ab_names], fontsize=6.5)
     ax_c.set_ylabel("Voltage Violation Rate VVR (%)")
     ax_c.set_title("(c) 6-Variant Component Ablation: Intrinsic Safety vs. Shield & OOD")
     ax_c.legend(loc="upper left", fontsize=6.3)
@@ -986,11 +1025,17 @@ def plot_fig7_sensitivity(out_dir: str) -> Dict[str, str]:
         ax.set_xlabel(xl)
         ax.set_ylabel("Eval VVR (%) [400 ep]", color="#C0392B", fontweight="bold")
         ax.tick_params(axis="y", colors="#C0392B")
+        v_hi = float(np.max(vm + vs))
+        ax.set_ylim(-0.04 * max(0.2, v_hi), v_hi * 1.28)
         ax.set_title(ttl)
 
         ax2 = ax.twinx()
         ax2.spines["top"].set_visible(False)
         l2 = ax2.errorbar(x, cm, yerr=cs, marker="s", ms=4.8, lw=1.5, ls="-.", capsize=3, color="#0072B2", label="Daily Cost ($)")
+        c_lo = float(np.min(cm - cs))
+        c_hi = float(np.max(cm + cs))
+        span = max(50.0, c_hi - c_lo)
+        ax2.set_ylim(c_lo - 0.08 * span, c_hi + 0.30 * span)
         ax2.set_ylabel("Daily Cost ($)", color="#0072B2", fontweight="bold")
         ax2.tick_params(axis="y", colors="#0072B2")
 
@@ -1063,8 +1108,14 @@ def plot_fig8_ieee123_atlas(out_dir: str) -> Dict[str, str]:
             continue
         lbl = METHOD_KEY_TO_LABEL[k]
         col = METHOD_COLORS[lbl]
-        ax_c.plot(hrs, runs[k]["v_min_env"], color=col, lw=1.9 if k == "pg_dvmarl" else 1.2, label=f"{lbl} [min/max]")
-        ax_c.plot(hrs, runs[k]["v_max_env"], color=col, lw=1.5 if k == "pg_dvmarl" else 1.0, alpha=0.85)
+        if k == "droop":
+            lw, alpha, zo = 0.85, 0.36, 1
+        elif k == "pg_dvmarl":
+            lw, alpha, zo = 1.9, 1.0, 5
+        else:
+            lw, alpha, zo = 1.2, 0.90, 3
+        ax_c.plot(hrs, runs[k]["v_min_env"], color=col, lw=lw, alpha=alpha, zorder=zo, label=f"{lbl} [min/max]")
+        ax_c.plot(hrs, runs[k]["v_max_env"], color=col, lw=lw * 0.82, alpha=alpha * 0.9, zorder=zo)
     ax_c.plot(hrs, runs["pg_dvmarl"]["v_bus_worst"][:, b610_i], color="#6C3483", lw=1.6, ls=":", label="PG 0.48 kV bus610")
     ax_c.set_xlim(0, 23.75)
     ax_c.set_xticks(np.arange(0, 25, 4))
@@ -1086,7 +1137,7 @@ def plot_fig8_ieee123_atlas(out_dir: str) -> Dict[str, str]:
         ax_d.plot(ep, mu, lw=2.0 if m_name == "PG-DVMARL" else 1.3, color=col, label=m_name)
         ax_d.fill_between(ep, np.maximum(0, mu - sd), mu + sd, color=col, alpha=0.14)
     ax_d.set_xlabel("Training Episodes (IEEE 123-Bus, 24 DERs)")
-    ax_d.set_ylabel("Evaluation VVR (%)")
+    ax_d.set_ylabel("Training VVR (%) [20-ep Binned]")
     ax_d.set_title("(d) IEEE 123-Bus Multi-Seed Learning Curves (Mean $\\pm$ Std)")
     ax_d.legend(loc="upper right", fontsize=6.8)
 
