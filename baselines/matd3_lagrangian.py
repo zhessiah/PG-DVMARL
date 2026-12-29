@@ -153,7 +153,7 @@ class MATD3LagrangianAgent:
         obs, next_obs = batch["obs"], batch["next_obs"]
         state, next_state = batch["state"], batch["next_state"]
         actions_pi = batch["actions_pi"]
-        rewards, h_mon, d_term = batch["rewards"], batch["h_mon"], batch["d_term"]
+        rewards, h_mon, d_term = batch["rewards"], batch["hazards"], batch["d_term"]
         node_mask, next_node_mask = batch["node_mask"], batch["next_node_mask"]
         z_edge, next_z_edge = batch["z_edge"], batch["next_z_edge"]
         local_adj, next_local_adj = batch["local_adj"], batch["next_local_adj"]
