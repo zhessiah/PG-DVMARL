@@ -159,8 +159,8 @@ class MATD3LagrangianAgent:
         local_adj, next_local_adj = batch["local_adj"], batch["next_local_adj"]
         actor_edge, next_actor_edge = batch["actor_edge"], batch["next_actor_edge"]
 
-        # Non-negative scalar step violation cost c_t = max(0, max_j h_{t,j})
-        cost_t = torch.clamp(h_mon.max(dim=-1).values, min=0.0)
+        # Non-negative scalar step violation cost c_t = max(0, max_j h_{t,j}) -> [B, 1]
+        cost_t = torch.clamp(h_mon.max(dim=-1, keepdim=True).values, min=0.0)
         next_act_mask = next_node_mask[:, : self.n_act]
 
         with torch.no_grad():
