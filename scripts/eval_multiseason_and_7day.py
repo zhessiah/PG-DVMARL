@@ -143,7 +143,7 @@ def _rollout_7day_continuous(
 
         env.profiles = generate_daily_profiles(
             rng=rng_d,
-            n_buses=env.n_buses,
+            n_buses=len(env.wrapper.all_buses),
             n_act=env.n_act,
             horizon=env.horizon,
             stress_mode=season,
@@ -199,7 +199,7 @@ def _compute_scalability_comm(env: ActiveDistributionNetworkEnv, k_hop: int) -> 
     bytes_per_msg = 6 * 4
     return {
         "grid_name": env.grid_name,
-        "n_buses": int(env.n_buses),
+        "n_buses": len(env.wrapper.all_buses),
         "n_act_ders": int(env.n_act),
         "n_mon": int(env.n_mon),
         "k_hop": int(k_hop),
