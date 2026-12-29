@@ -856,9 +856,9 @@ def plot_fig6_pareto_raincloud_ablation_radar(v4_dir: str, out_dir: str) -> Dict
     # (a) Safety-Economy-Latency Pareto Bubble Frontier
     ax_a = fig.add_subplot(gs[0, 0])
     bubble_offsets = {
-        "PG-DVMARL": (4, 14),
+        "PG-DVMARL": (2, 14),
         "Distributed ADMM": (0, 18),
-        "Single-Step Safety Layer": (-2, -32),
+        "Single-Step Safety Layer": (34, -30),
         "MAPPO-Lagrangian": (4, 15),
         "DGPPO (5x)": (-12, 16),
         "DGPPO (1x)": (6, 16),
