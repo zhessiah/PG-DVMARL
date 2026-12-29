@@ -858,7 +858,7 @@ def plot_fig6_pareto_raincloud_ablation_radar(v4_dir: str, out_dir: str) -> Dict
     bubble_offsets = {
         "PG-DVMARL": (4, 14),
         "Distributed ADMM": (0, 18),
-        "Single-Step Safety Layer": (-4, 24),
+        "Single-Step Safety Layer": (-2, -32),
         "MAPPO-Lagrangian": (4, 15),
         "DGPPO (5x)": (-12, 16),
         "DGPPO (1x)": (6, 16),
