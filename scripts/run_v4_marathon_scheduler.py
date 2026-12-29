@@ -23,6 +23,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 ENV_PY = os.environ.get("PG_DVMARL_PY", sys.executable)
 PROJ_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CFG_DIR = os.path.join(PROJ_DIR, "configs", "v4_marathon")
+V5_CFG_DIR = os.path.join(PROJ_DIR, "configs", "v5_tri_server")
 OUT_ROOT = os.path.join(PROJ_DIR, "outputs")
 V4_DIR = os.path.join(OUT_ROOT, "campaign_v4")
 LOG_DIR = os.path.join(V4_DIR, "logs")
@@ -42,8 +43,8 @@ BASE_ENV.update(
     }
 )
 
-VRAM_SAFETY_MARGIN_MIB = 1100
-PER_GPU_COOLDOWN_S = 25.0
+VRAM_SAFETY_MARGIN_MIB = 1800
+PER_GPU_COOLDOWN_S = 12.0
 
 
 def _ts() -> str:
@@ -95,9 +96,10 @@ def _pg_job(
     episodes: int,
     out_subdir: str,
     tier: str = "ieee33",
+    cfg_dir: Optional[str] = None,
 ) -> Dict[str, Any]:
     out_dir = os.path.join(V4_DIR, out_subdir)
-    cfg_path = os.path.join(CFG_DIR, f"{cfg_name}.yaml")
+    cfg_path = os.path.join(cfg_dir or CFG_DIR, f"{cfg_name}.yaml")
     cmd = [
         ENV_PY, "-u", "-m", "pg_dvmarl_grid.scripts.train",
         "--config", cfg_path,
@@ -131,9 +133,10 @@ def _baseline_job(
     episodes: int,
     out_subdir: str,
     tier: str = "ieee33",
+    cfg_dir: Optional[str] = None,
 ) -> Dict[str, Any]:
     out_dir = os.path.join(V4_DIR, out_subdir)
-    cfg_path = os.path.join(CFG_DIR, f"{cfg_name}.yaml")
+    cfg_path = os.path.join(cfg_dir or CFG_DIR, f"{cfg_name}.yaml")
     target_eps = episodes * (5 if algo == "dgppo_5x" else 1)
     cmd = [
         ENV_PY, "-u", "-m", "pg_dvmarl_grid.scripts.train_baselines",
@@ -333,23 +336,163 @@ def build_queue() -> List[Dict[str, Any]]:
             )
         )
 
+    # Phase 7: Zero-Duplication TSG Extra Experiments (~59 runs -> keeps all 3 RTX 3090s saturated)
+    # P7a: IEEE 123-Bus 1.20x Stress Baselines (12 runs x 400 ep)
+    for alg in ("safety_layer", "mappo_lag", "dgppo", "matd3_lag"):
+        for sd in (42, 43, 44):
+            jobs.append(
+                _baseline_job(
+                    f"p7_i123_stress120_{alg}_s{sd}",
+                    "P7_tsg_extras",
+                    alg,
+                    "ieee123_stress120",
+                    sd,
+                    400,
+                    f"p7_stress123/{alg}_s{sd}",
+                    "ieee123",
+                )
+            )
+    # P7b: IEEE 123-Bus +/-15% Impedance Noise (6 runs x 400 ep)
+    for sd in (42, 43, 44):
+        jobs.append(
+            _pg_job(
+                f"p7_i123_znoise15_pg_s{sd}",
+                "P7_tsg_extras",
+                "ieee123_znoise15",
+                sd,
+                400,
+                f"p7_znoise123/pg_s{sd}",
+                "ieee123",
+                cfg_dir=V5_CFG_DIR,
+            )
+        )
+        jobs.append(
+            _pg_job(
+                f"p7_i123_znoise15_plain_s{sd}",
+                "P7_tsg_extras",
+                "ieee123_znoise15_plain_gat",
+                sd,
+                400,
+                f"p7_znoise123/plain_gat_s{sd}",
+                "ieee123",
+                cfg_dir=V5_CFG_DIR,
+            )
+        )
+    # P7c: IEEE 123-Bus Multi-Season PG-DVMARL (15 runs x 600 ep)
+    for season in ("summer_overvoltage", "cloudy_volatile", "winter_duck_ev"):
+        for sd in (42, 43, 44, 45, 46):
+            jobs.append(
+                _pg_job(
+                    f"p7_i123_ms_{season}_pg_s{sd}",
+                    "P7_tsg_extras",
+                    f"ieee123_{season}",
+                    sd,
+                    600,
+                    f"p7_multiseason123/{season}_pg_s{sd}",
+                    "ieee123",
+                    cfg_dir=V5_CFG_DIR,
+                )
+            )
+    # P7d: IEEE 33-Bus Ultra-High 1.40x PV+EV Stress (9 runs x 400 ep)
+    for sd in (42, 43, 44):
+        jobs.append(
+            _pg_job(
+                f"p7_i33_stress140_pg_s{sd}",
+                "P7_tsg_extras",
+                "ieee33_stress140",
+                sd,
+                400,
+                f"p7_stress140_33/pg_s{sd}",
+                "ieee33",
+                cfg_dir=V5_CFG_DIR,
+            )
+        )
+        jobs.append(
+            _baseline_job(
+                f"p7_i33_stress140_sl_s{sd}",
+                "P7_tsg_extras",
+                "safety_layer",
+                "ieee33_stress140",
+                sd,
+                400,
+                f"p7_stress140_33/safety_layer_s{sd}",
+                "ieee33",
+                cfg_dir=V5_CFG_DIR,
+            )
+        )
+        jobs.append(
+            _baseline_job(
+                f"p7_i33_stress140_matd3_s{sd}",
+                "P7_tsg_extras",
+                "matd3_lag",
+                "ieee33_stress140",
+                sd,
+                400,
+                f"p7_stress140_33/matd3_lag_s{sd}",
+                "ieee33",
+                cfg_dir=V5_CFG_DIR,
+            )
+        )
+    # P7e: IEEE 33-Bus 2D Sensitivity Grid (delta_band & gamma, 12 runs x 400 ep)
+    for sn in ("sens_db05", "sens_db12", "sens_gm95", "sens_gm99"):
+        for sd in (42, 43, 44):
+            jobs.append(
+                _pg_job(
+                    f"p7_{sn}_s{sd}",
+                    "P7_tsg_extras",
+                    sn,
+                    sd,
+                    400,
+                    f"p7_sens2d_33/{sn}_s{sd}",
+                    "ieee33",
+                    cfg_dir=V5_CFG_DIR,
+                )
+            )
+    # P7f: IEEE 33-Bus 15-Seed Flagship Extension (5 runs x 1,000 ep)
+    for sd in (52, 53, 54, 55, 56):
+        jobs.append(
+            _pg_job(
+                f"p7_i33_g10_1000ep_s{sd}",
+                "P7_tsg_extras",
+                "ieee33_g10",
+                sd,
+                1000,
+                f"p1_deep33/ieee33_g10_s{sd}",
+                "ieee33",
+            )
+        )
+
     return jobs
 
 
 def _max_slots(gpu_id: int, tier: str, free_mib: int) -> int:
     if tier == "ieee123":
         if gpu_id in (0, 1):
-            return 2 if free_mib >= 2250 else 1
-        return 2 if free_mib >= 4000 else 1
+            if free_mib >= 10000:
+                return 4
+            if free_mib >= 6000:
+                return 3
+            if free_mib >= 3000:
+                return 2
+            return 1
+        # GPU 2
+        if free_mib >= 9000:
+            return 3
+        if free_mib >= 4500:
+            return 2
+        return 1
     # ieee33
     if gpu_id in (0, 1):
-        return 4 if free_mib >= 1850 else 3
-    # GPU 2 dynamic scaling based on neighboring user VRAM
-    if free_mib >= 3500:
-        return 3
-    if free_mib >= 1850:
+        if free_mib >= 8000:
+            return 5
+        if free_mib >= 4000:
+            return 4
         return 2
-    return 1
+    if free_mib >= 8000:
+        return 4
+    if free_mib >= 4000:
+        return 3
+    return 2
 
 
 def _prewarm(cfg_path: str, label: str) -> None:
@@ -484,6 +627,40 @@ def _make_milestone_eval_jobs(milestone_id: str) -> List[Dict[str, Any]]:
                 "log_path": os.path.join(LOG_DIR, "milestone_eval123_ablations.log"), "cmd": cmd_ab, "attempts": 0,
             },
         ]
+    if milestone_id == "eval_ieee123_multiseason_7day":
+        out_dir = os.path.join(V4_DIR, "eval_ieee123_multiseason_7day")
+        os.makedirs(out_dir, exist_ok=True)
+        pg_ckpts = [os.path.join(V4_DIR, f"p5_deep123/ieee123_g10_s{s}/checkpoint_best.pt") for s in range(42, 47)]
+        dg_ckpts = (
+            _existing_ckpt(os.path.join(OUT_ROOT, "campaign_main/ieee123/baseline_dgppo_s42/checkpoint_best.pt"))
+            + _existing_ckpt(os.path.join(OUT_ROOT, "campaign_v3/ieee123/baseline_dgppo_s43/checkpoint_best.pt"))
+            + [os.path.join(V4_DIR, f"p5_baselines123/dgppo_s{s}/checkpoint_best.pt") for s in (44, 45, 46)]
+        )
+        mp_ckpts = (
+            _existing_ckpt(os.path.join(OUT_ROOT, "campaign_main/ieee123/baseline_mappo_lag_s42/checkpoint_best.pt"))
+            + _existing_ckpt(os.path.join(OUT_ROOT, "campaign_v3/ieee123/baseline_mappo_lag_s43/checkpoint_best.pt"))
+            + [os.path.join(V4_DIR, f"p5_baselines123/mappo_lag_s{s}/checkpoint_best.pt") for s in (44, 45, 46)]
+        )
+        sl_ckpts = (
+            _existing_ckpt(os.path.join(OUT_ROOT, "campaign_v3/ieee123/baseline_safety_layer_s42/checkpoint_best.pt"))
+            + [os.path.join(V4_DIR, f"p5_baselines123/safety_layer_s{s}/checkpoint_best.pt") for s in (43, 44, 45, 46)]
+        )
+        cmd_ms = (
+            [ENV_PY, "-u", "-m", "pg_dvmarl_grid.scripts.eval_multiseason_and_7day",
+             "--config", os.path.join(CFG_DIR, "ieee123_g10.yaml"),
+             "--n-seeds", "5", "--base-seed", "80000", "--output-dir", out_dir,
+             "--pg-ckpts"] + [p for p in pg_ckpts if os.path.exists(p)]
+            + ["--dgppo-ckpts"] + [p for p in dg_ckpts if os.path.exists(p)]
+            + ["--mappo-ckpts"] + [p for p in mp_ckpts if os.path.exists(p)]
+            + ["--sl-ckpts"] + [p for p in sl_ckpts if os.path.exists(p)]
+        )
+        return [
+            {
+                "id": "milestone_eval123_ms7", "phase": "EVAL", "kind": "eval", "tier": "ieee123",
+                "est_vram_mib": 900, "target_eps": 0, "out_dir": out_dir,
+                "log_path": os.path.join(LOG_DIR, "milestone_eval123_ms7.log"), "cmd": cmd_ms, "attempts": 0,
+            }
+        ]
     return []
 
 
@@ -511,6 +688,13 @@ def main() -> None:
     p12_ids = {j["id"] for j in all_jobs if j["phase"] in ("P1_deep33", "P2_ab_base33")}
     p5_ids = {j["id"] for j in all_jobs if j["phase"] == "P5_full123"}
     triggered_milestones: Set[str] = set()
+    # Preserve already-completed milestone evaluations (including the 6-variant ablation table)
+    if os.path.exists(os.path.join(V4_DIR, "eval_ieee33_full5seed", "ablations", "ablation_summary.json")):
+        triggered_milestones.add("eval_ieee33_full5seed")
+    if os.path.exists(os.path.join(V4_DIR, "eval_ieee123_full5seed", "eval_summary.json")):
+        triggered_milestones.add("eval_ieee123_full5seed")
+    if os.path.exists(os.path.join(V4_DIR, "eval_ieee123_multiseason_7day", "multiseason_7day_summary.json")):
+        triggered_milestones.add("eval_ieee123_multiseason_7day")
 
     # running: job_id -> (job_dict, Popen, gpu_id, start_ts, log_fh)
     running: Dict[str, Tuple[Dict[str, Any], subprocess.Popen, int, float, Any]] = {}
@@ -607,6 +791,13 @@ def main() -> None:
                 known_ids.add(mj["id"])
                 pending.insert(0, mj)
             _log("MILESTONE triggered: eval_ieee123_full5seed queued at front")
+            if "eval_ieee123_multiseason_7day" not in triggered_milestones:
+                triggered_milestones.add("eval_ieee123_multiseason_7day")
+                for mj in _make_milestone_eval_jobs("eval_ieee123_multiseason_7day"):
+                    all_jobs.append(mj)
+                    known_ids.add(mj["id"])
+                    pending.insert(0, mj)
+                _log("MILESTONE triggered: eval_ieee123_multiseason_7day queued at front")
 
         # 3. Hot-append extra jobs if user drops `extra_jobs.json`
         if os.path.exists(EXTRA_JOBS_PATH):
@@ -646,12 +837,8 @@ def main() -> None:
                 if free_m < cand["est_vram_mib"] + VRAM_SAFETY_MARGIN_MIB:
                     continue
                 slots = _max_slots(gid, cand["tier"], free_m)
-                if cand["tier"] == "ieee123":
-                    if active_123 >= slots or active_g >= slots + 1:
-                        continue
-                else:
-                    if active_g >= slots:
-                        continue
+                if active_g >= slots:
+                    continue
                 chosen_idx = idx
                 break
 
