@@ -154,6 +154,11 @@ class PGDVMARLAgent:
         self.direct_lag_weight: float = float(cfg.get("direct_lag_weight", 10.0))
 
         # Ablation flags (Section 4)
+        self.use_distributional_critic: bool = bool(cfg.get("use_distributional_critic", True))
+        if not self.use_distributional_critic:
+            # Collapse CVaR distributional safety critic to scalar expected-value Huber HJI critic
+            self.num_quantiles = 1
+            self.alpha_cvar = 0.0
         self.use_lower_truncation: bool = bool(cfg.get("use_lower_truncation", True))
         self.use_em_projection: bool = bool(cfg.get("use_em_projection", True))
         self.use_impedance_bias: bool = bool(cfg.get("use_impedance_bias", True))
@@ -234,8 +239,10 @@ class PGDVMARLAgent:
             + list(self.critic_h_tgt.parameters())
         )
 
-        # Optional torch.compile wrappers (raw modules stay untouched for clean state_dict)
-        self.use_compile: bool = bool(cfg.get("use_compile", False)) and use_cuda
+        # Optional torch.compile wrappers (raw modules stay untouched for clean state_dict;
+        # require compute capability >= 7.0 so older GPUs like Tesla P100 sm_60 stay eager)
+        can_compile = use_cuda and (torch.cuda.get_device_capability(self.device)[0] >= 7)
+        self.use_compile: bool = bool(cfg.get("use_compile", False)) and can_compile
         if self.use_compile:
             self._c_actor = torch.compile(self.actor)
             self._c_actor_tgt = torch.compile(self.actor_tgt)

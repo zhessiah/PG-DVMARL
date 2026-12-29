@@ -2,6 +2,7 @@
 
 Evaluates PG-DVMARL (Full) and its 4 canonical ablations across all 4 stress scenarios:
   - Full PG-DVMARL
+  - w/o Distributional CVaR (`use_distributional_critic=False`, scalar expected HJI critic)
   - w/o Lower Truncation (`use_lower_truncation=False`)
   - w/o E-M Projection (`use_em_projection=False`)
   - w/o Impedance Bias (`use_impedance_bias=False`)
@@ -44,6 +45,7 @@ def _eval_variant(
         agg: Dict[str, List[float]] = {
             "daily_cost_usd": [],
             "vvr_pct": [],
+            "unshielded_vvr_pct": [],
             "max_v_viol_pu": [],
             "max_vuf_pct": [],
             "max_theta_hs_c": [],
@@ -68,8 +70,28 @@ def _eval_variant(
                 scenario=sc,
                 seeds=seeds,
             )
-            for k in agg:
+            for k in (
+                "daily_cost_usd",
+                "vvr_pct",
+                "max_v_viol_pu",
+                "max_vuf_pct",
+                "max_theta_hs_c",
+                "shield_rate_pct",
+                "infer_ms",
+                "tap_changes",
+            ):
                 agg[k].append(float(np.mean(m_i[k])))
+            if sc == "viability_trap":
+                m_u = rollout_controller_on_scenario(
+                    v_cfg,
+                    lambda e, o, _a=ag: _a.select_action(o, explore_noise=0.0),
+                    enable_local_shield=False,
+                    scenario=sc,
+                    seeds=seeds,
+                )
+                agg["unshielded_vvr_pct"].append(float(np.mean(m_u["vvr_pct"])))
+            else:
+                agg["unshielded_vvr_pct"].append(0.0)
         out[sc] = agg
     return out
 
@@ -87,11 +109,11 @@ def export_ablation_latex(
         "\\centering",
         f"\\caption{{Ablation Study Across Core and Zero-Shot Stress Scenarios ({grid_label})}}",
         "\\label{tab:ablations}",
-        "\\begin{tabular}{lccccccc}",
+        "\\begin{tabular}{lcccccccc}",
         "\\toprule",
-        " & \\multicolumn{3}{c}{Viability Trap} & \\multicolumn{2}{c}{$N-1$ Reconfig} & Plug-and-Play & $\\pm 20\\%$ $Z_{\\text{red}}$ \\\\",
-        "\\cmidrule(lr){2-4} \\cmidrule(lr){5-6} \\cmidrule(lr){7-7} \\cmidrule(lr){8-8}",
-        "Variant & VVR (\\%) & Max $\\theta_{\\text{hs}}$ ($^\\circ$C) & Cost (\\$) & VVR (\\%) & Cost (\\$) & VVR (\\%) & VVR (\\%) \\\\",
+        " & \\multicolumn{4}{c}{Viability Trap} & \\multicolumn{2}{c}{$N-1$ Reconfig} & Plug-and-Play & $\\pm 20\\%$ $Z_{\\text{red}}$ \\\\",
+        "\\cmidrule(lr){2-5} \\cmidrule(lr){6-7} \\cmidrule(lr){8-8} \\cmidrule(lr){9-9}",
+        "Variant & VVR (\\%) & No-Sh VVR (\\%) & Max $\\theta_{\\text{hs}}$ ($^\\circ$C) & Cost (\\$) & VVR (\\%) & Cost (\\$) & VVR (\\%) & VVR (\\%) \\\\",
         "\\midrule",
     ]
     for v_name, sc_dict in results.items():
@@ -106,6 +128,7 @@ def export_ablation_latex(
             [
                 v_name,
                 _fmt_mean_std(vt["vvr_pct"], 2, p_vt),
+                _fmt_mean_std(vt.get("unshielded_vvr_pct", vt["vvr_pct"]), 2),
                 _fmt_mean_std(vt["max_theta_hs_c"], 1),
                 _fmt_mean_std(vt["daily_cost_usd"], 1),
                 _fmt_mean_std(n1["vvr_pct"], 2),
@@ -128,6 +151,7 @@ def main() -> None:
     parser.add_argument("--base-seed", type=int, default=80000)
     parser.add_argument("--n-seeds", type=int, default=5)
     parser.add_argument("--full-ckpts", type=str, nargs="+", default=[])
+    parser.add_argument("--mean-critic-ckpts", type=str, nargs="+", default=[])
     parser.add_argument("--no-trunc-ckpts", type=str, nargs="+", default=[])
     parser.add_argument("--single-step-ckpts", type=str, nargs="+", default=[])
     parser.add_argument("--plain-gat-ckpts", type=str, nargs="+", default=[])
@@ -146,6 +170,7 @@ def main() -> None:
 
     specs = [
         ("PG-DVMARL (Full)", {}, args.full_ckpts),
+        ("w/o Distributional CVaR", {"use_distributional_critic": False}, args.mean_critic_ckpts),
         ("w/o Lower Truncation", {"use_lower_truncation": False}, args.no_trunc_ckpts),
         ("w/o E-M Projection", {"use_em_projection": False}, args.single_step_ckpts),
         ("w/o Impedance Bias", {"use_impedance_bias": False}, args.plain_gat_ckpts),

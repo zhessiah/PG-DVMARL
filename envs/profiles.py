@@ -45,16 +45,24 @@ def generate_daily_profiles(
         + 0.42 * np.exp(-0.5 * ((t_hr - 19.5) / 2.4) ** 2)
         + 0.12 * np.exp(-0.5 * ((t_hr - 13.5) / 3.2) ** 2)
     )
+    if stress_mode == "summer_overvoltage":
+        base_load = base_load * 0.85
+    elif stress_mode == "winter_duck_ev":
+        base_load = base_load * 1.14
     day_factor = float(rng.uniform(0.90, 1.10)) * float(load_scale)
     # Per-bus & per-phase correlated spatial diversity (+/- 8%)
     spatial_jit = rng.normal(1.0, 0.05, size=(1, n_buses, 3))
     temporal_jit = rng.normal(0.0, 0.02, size=(horizon, n_buses, 3))
-    load_mult = np.clip(base_load[:, None, None] * day_factor * spatial_jit + temporal_jit, 0.25, 1.65)
+    load_mult = np.clip(base_load[:, None, None] * day_factor * spatial_jit + temporal_jit, 0.25, 1.75)
 
     # 2. Solar PV irradiance curve (sunrise ~06:00, solar noon ~12:30, sunset ~18:45)
     daylight = np.clip(np.sin(np.pi * (t_hr - 6.0) / 12.75), 0.0, None) ** 1.35
     daylight[(t_hr < 6.0) | (t_hr > 18.75)] = 0.0
     cloud_peak = float(rng.uniform(0.85, 1.05)) * float(pv_scale)
+    if stress_mode == "summer_overvoltage":
+        cloud_peak *= 1.18
+    elif stress_mode == "winter_duck_ev":
+        cloud_peak *= 0.55
     pv_irrad = np.repeat((daylight * cloud_peak)[:, None], repeats=max(1, n_act), axis=1)
 
     if stress_mode in ("viability_trap", "cloud_transient"):
@@ -72,21 +80,51 @@ def generate_daily_profiles(
                 s_lo = min(horizon, lo + shift)
                 s_hi = min(horizon, hi + shift)
                 pv_irrad[s_lo:s_hi, i] *= 1.0 - depth
+    elif stress_mode == "cloudy_volatile":
+        # Six rapid passing cloud drops across midday (steps 36..68) testing transient tracking
+        for _ in range(6):
+            c_step = int(rng.integers(36, 68))
+            width = int(rng.integers(2, 4))
+            depth = float(rng.uniform(0.45, 0.85))
+            lo = max(0, c_step - width // 2)
+            hi = min(horizon, lo + width)
+            for i in range(n_act):
+                shift = int(rng.integers(0, 2))
+                s_lo = min(horizon, lo + shift)
+                s_hi = min(horizon, hi + shift)
+                pv_irrad[s_lo:s_hi, i] *= 1.0 - depth
 
-    pv_irrad = np.clip(pv_irrad + rng.normal(0.0, 0.015, size=pv_irrad.shape) * (daylight[:, None] > 0), 0.0, 1.10)
+    pv_irrad = np.clip(pv_irrad + rng.normal(0.0, 0.015, size=pv_irrad.shape) * (daylight[:, None] > 0), 0.0, 1.30)
 
     # 3. Evening EV fast/home charging ramp (17:30 - 22:30, peak around 19:45 - 20:30)
     # Normalize per-bus amplitude by (34 / n_buses) so total feeder EV peak stays ~350-450 kW regardless of bus count
     ev_curve = np.exp(-0.5 * ((t_hr - 20.0) / 1.45) ** 2)
     ev_curve[t_hr < 16.0] *= 0.10
     size_norm = min(1.0, 36.0 / float(max(1, n_buses)))
-    ev_amp = (22.0 if stress_mode == "viability_trap" else 10.0) * size_norm * float(ev_scale) * float(rng.uniform(0.85, 1.15))
+    if stress_mode == "viability_trap":
+        ev_base = 22.0
+    elif stress_mode == "winter_duck_ev":
+        ev_base = 26.0 * 1.35
+    elif stress_mode == "summer_overvoltage":
+        ev_base = 12.0
+    elif stress_mode == "cloudy_volatile":
+        ev_base = 18.0
+    else:
+        ev_base = 10.0
+    ev_amp = ev_base * size_norm * float(ev_scale) * float(rng.uniform(0.85, 1.15))
     bus_ev_mask = (rng.uniform(0.0, 1.0, size=(1, n_buses)) < 0.45).astype(np.float64)
     ev_kw = np.maximum(0.0, ev_curve[:, None] * ev_amp * bus_ev_mask * rng.uniform(0.7, 1.3, size=(1, n_buses)))
 
-    # 4. Ambient temperature curve (hot summer day: 25 C dawn -> 36 C mid-afternoon)
-    t_base = float(rng.uniform(25.0, 29.0))
-    theta_amb = t_base + 7.5 * np.sin(np.pi * (t_hr - 7.5) / 15.0)
+    # 4. Ambient temperature curve (hot summer day vs cold winter day)
+    if stress_mode == "winter_duck_ev":
+        t_base = float(rng.uniform(10.0, 14.0))
+        theta_amb = t_base + 4.0 * np.sin(np.pi * (t_hr - 7.5) / 15.0)
+    elif stress_mode == "summer_overvoltage":
+        t_base = float(rng.uniform(29.0, 33.0))
+        theta_amb = t_base + 7.5 * np.sin(np.pi * (t_hr - 7.5) / 15.0)
+    else:
+        t_base = float(rng.uniform(25.0, 29.0))
+        theta_amb = t_base + 7.5 * np.sin(np.pi * (t_hr - 7.5) / 15.0)
 
     # 5. Three-tier Time-of-Use (TOU) tariff ($ / kWh):
     #   Off-peak (00:00-08:00, 23:00-24:00): $0.08/kWh

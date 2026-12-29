@@ -19,6 +19,7 @@ from pg_dvmarl_grid.baselines.ac_opf_oracle import (
 from pg_dvmarl_grid.baselines.dgppo_baseline import DGPPOAgent
 from pg_dvmarl_grid.baselines.droop_1547 import IEEE1547DroopController
 from pg_dvmarl_grid.baselines.mappo_lagrangian import MAPPOLagrangianAgent
+from pg_dvmarl_grid.baselines.matd3_lagrangian import MATD3LagrangianAgent
 from pg_dvmarl_grid.baselines.safety_layer_marl import (
     SingleStepGlobalZRedShield,
     SingleStepSafetyLayerAgent,
@@ -250,3 +251,32 @@ def test_mappo_lagrangian_bootstrap_last_obs() -> None:
         obs = next_obs
     m = agent.update_from_episode(traj, obs)
     assert np.isfinite(m["loss_actor"]) and np.isfinite(m["loss_v"])
+
+
+def test_matd3_lagrangian_and_mean_critic_and_seasons() -> None:
+    """Smoke check for MATD3-Lagrangian, scalar mean HJI ablation, and 3 new seasonal profiles."""
+    for sm in ("summer_overvoltage", "cloudy_volatile", "winter_duck_ev"):
+        env_s = ActiveDistributionNetworkEnv({"grid_name": "ieee33_unbalanced", "horizon": 24, "stress_mode": sm})
+        obs_s = env_s.reset(seed=33)
+        assert obs_s["obs_actor"].shape == (env_s.n_act, 23)
+
+    cfg = {"grid_name": "ieee33_unbalanced", "horizon": 24, "enable_shield": False, "policy_delay": 1}
+    env = ActiveDistributionNetworkEnv(cfg)
+    buf = GraphReplayBuffer(64, env.n_act, env.n_u, env.n_mon, topo_caches=env.topo_caches, device="cpu")
+    mt = MATD3LagrangianAgent(env.n_act, env.n_u, env.act_idx, cfg, device="cpu")
+    obs = env.reset(seed=44)
+    for _ in range(12):
+        act = mt.select_action(obs, explore_noise=0.05)
+        no, r_t, h_t, term, _, _ = env.step(act)
+        buf.add(obs, act, r_t, h_t, no, term)
+        obs = no
+    m_mt = mt.update(buf.sample(8))
+    assert np.isfinite(m_mt["loss_actor"]) and np.isfinite(m_mt["loss_qc"]) and m_mt["lambda_lag"] >= 0.0
+
+    pg_mean = PGDVMARLAgent(
+        env.n_act, env.n_u, env.act_idx, env.mon_idx,
+        dict(cfg, use_distributional_critic=False), device="cpu",
+    )
+    assert pg_mean.num_quantiles == 1
+    m_pm = pg_mean.update(buf.sample(8))
+    assert np.isfinite(m_pm["loss_actor"]) and np.isfinite(m_pm["loss_zh"])

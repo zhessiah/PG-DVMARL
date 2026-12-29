@@ -31,6 +31,7 @@ from pg_dvmarl_grid.baselines.ac_opf_oracle import (
 from pg_dvmarl_grid.baselines.dgppo_baseline import DGPPOAgent
 from pg_dvmarl_grid.baselines.droop_1547 import IEEE1547DroopController
 from pg_dvmarl_grid.baselines.mappo_lagrangian import MAPPOLagrangianAgent
+from pg_dvmarl_grid.baselines.matd3_lagrangian import MATD3LagrangianAgent
 from pg_dvmarl_grid.baselines.safety_layer_marl import (
     SingleStepGlobalZRedShield,
     SingleStepSafetyLayerAgent,
@@ -304,8 +305,11 @@ def main() -> None:
     parser.add_argument("--dgppo-ckpt", type=str, default="")
     parser.add_argument("--dgppo-ckpts", type=str, nargs="+", default=[])
     parser.add_argument("--dgppo5x-ckpt", type=str, default="")
+    parser.add_argument("--dgppo5x-ckpts", type=str, nargs="+", default=[])
     parser.add_argument("--mappo-ckpt", type=str, default="")
     parser.add_argument("--mappo-ckpts", type=str, nargs="+", default=[])
+    parser.add_argument("--matd3-ckpt", type=str, default="")
+    parser.add_argument("--matd3-ckpts", type=str, nargs="+", default=[])
     parser.add_argument("--sl-ckpt", type=str, default="")
     parser.add_argument("--sl-ckpts", type=str, nargs="+", default=[])
     parser.add_argument("--scenarios", type=str, nargs="+", default=SCENARIO_NAMES)
@@ -503,12 +507,26 @@ def main() -> None:
             opf_costs_scen=oracle_costs.get(sc),
         )
 
+    # 5b. Off-Policy MATD3-Lagrangian (optional when checkpoints provided)
+    matd3_ckpts = _resolve_ckpts(args.matd3_ckpt, args.matd3_ckpts)
+    if matd3_ckpts:
+        results["MATD3-Lagrangian"] = {}
+        for sc in args.scenarios:
+            results["MATD3-Lagrangian"][sc] = _agg_multi_ckpt_scenario(
+                matd3_ckpts,
+                lambda: MATD3LagrangianAgent(probe_env.n_act, probe_env.n_u, probe_env.act_idx, cfg, device=device),
+                lambda ag: (lambda e, o: ag.select_action(o, explore_noise=0.0)),
+                enable_local_shield=False,
+                scenario=sc,
+                opf_costs_scen=oracle_costs.get(sc),
+            )
+
     # 6. Original DGPPO (ICLR 2025, 1x & optional 5x)
     for label, s_ckpt, m_ckpts in [
         ("DGPPO (1x)", args.dgppo_ckpt, args.dgppo_ckpts),
-        ("DGPPO (5x)", args.dgppo5x_ckpt, []),
+        ("DGPPO (5x)", args.dgppo5x_ckpt, args.dgppo5x_ckpts),
     ]:
-        if label == "DGPPO (5x)" and not s_ckpt:
+        if label == "DGPPO (5x)" and not (s_ckpt or m_ckpts):
             continue
         dg_ckpts = _resolve_ckpts(s_ckpt, m_ckpts)
         results[label] = {}

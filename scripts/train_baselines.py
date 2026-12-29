@@ -2,6 +2,7 @@
   - `dgppo`:        Original DGPPO (ICLR 2025, 1x equal step budget)
   - `dgppo_5x`:     Original DGPPO (ICLR 2025, 5x step budget)
   - `mappo_lag`:    MAPPO-Lagrangian
+  - `matd3_lag`:    Off-Policy MATD3-Lagrangian (matched replay buffer & graph critics)
   - `safety_layer`: Economic TD3 + Single-Step Exact Global Z_red SOCP Safety Layer
 """
 
@@ -19,6 +20,7 @@ import yaml
 from pg_dvmarl_grid.algos.replay_buffer import GraphReplayBuffer
 from pg_dvmarl_grid.baselines.dgppo_baseline import DGPPOAgent
 from pg_dvmarl_grid.baselines.mappo_lagrangian import MAPPOLagrangianAgent
+from pg_dvmarl_grid.baselines.matd3_lagrangian import MATD3LagrangianAgent
 from pg_dvmarl_grid.baselines.safety_layer_marl import (
     SingleStepGlobalZRedShield,
     SingleStepSafetyLayerAgent,
@@ -32,7 +34,7 @@ def main() -> None:
         "--algo",
         type=str,
         required=True,
-        choices=["dgppo", "dgppo_5x", "mappo_lag", "safety_layer"],
+        choices=["dgppo", "dgppo_5x", "mappo_lag", "matd3_lag", "safety_layer"],
     )
     parser.add_argument("--config", type=str, required=True)
     parser.add_argument("--seed", type=int, default=42)
@@ -205,6 +207,75 @@ def main() -> None:
                 torch.save(agent_lag.state_dict(), os.path.join(out_dir, "checkpoint_best.pt"))
             if ep == 1 or ep % 20 == 0 or ep == episodes:
                 torch.save(agent_lag.state_dict(), os.path.join(out_dir, "checkpoint_latest.pt"))
+                with open(os.path.join(out_dir, "metrics_history.json"), "w", encoding="utf-8") as f:
+                    json.dump(history_log, f, indent=2)
+                print(json.dumps(row), flush=True)
+
+    elif args.algo == "matd3_lag":
+        agent_mt = MATD3LagrangianAgent(
+            n_act=env.n_act,
+            n_u=env.n_u,
+            act_idx=env.act_idx,
+            cfg=cfg,
+            device=device,
+        )
+        buffer = GraphReplayBuffer(
+            capacity=int(cfg.get("buffer_capacity", 80000)),
+            n_act=env.n_act,
+            n_u=env.n_u,
+            n_mon=env.n_mon,
+            topo_caches=env.topo_caches,
+            device=device,
+        )
+        warmup = int(cfg.get("warmup_steps", 1024))
+        bsz = int(cfg.get("batch_size", 256))
+        update_freq = max(1, int(cfg.get("update_freq", 1)))
+        noise_init = float(cfg.get("explore_noise_init", 0.15))
+        noise_final = float(cfg.get("explore_noise_final", 0.03))
+
+        for ep in range(1, episodes + 1):
+            frac = min(1.0, float(ep - 1) / float(max(1, episodes - 1)))
+            exp_noise = noise_init + frac * (noise_final - noise_init)
+            obs = env.reset(seed=seed * 10000 + ep, topo_id=0)
+            ep_cost = 0.0
+            ep_viols = 0
+            upd: Dict[str, float] = {}
+            t0 = time.perf_counter()
+
+            for _ in range(env.horizon):
+                act = agent_mt.select_action(obs, explore_noise=exp_noise, rng=rng)
+                next_obs, r_t, h_t, term, trunc, info = env.step(act)
+                total_steps += 1
+                ep_cost += info["step_cost_usd"]
+                if info["v_violated"] or info["theta_hs_c"] > 110.0 or info["max_vuf"] > 0.02:
+                    ep_viols += 1
+                    cum_train_violations += 1
+
+                buffer.add(obs, act, r_t, h_t, next_obs, term)
+                obs = next_obs
+                if len(buffer) >= max(warmup, bsz) and (total_steps % update_freq == 0):
+                    upd.update(agent_mt.update(buffer.sample(bsz, rng=rng)))
+                if term or trunc:
+                    break
+
+            row = {
+                "episode": ep,
+                "total_steps": total_steps,
+                "ep_cost_usd": round(ep_cost, 2),
+                "ep_viol_steps": ep_viols,
+                "cum_train_violations": cum_train_violations,
+                "ep_time_s": round(time.perf_counter() - t0, 2),
+                **{k: round(v, 5) for k, v in upd.items()},
+            }
+            history_log.append(row)
+            cur_score = (float(ep_viols), float(ep_cost))
+            if cur_score < best_ep_score:
+                best_ep_score = cur_score
+                torch.save(agent_mt.state_dict(), os.path.join(out_dir, "checkpoint_best.pt"))
+            if ep == 400 and episodes > 400:
+                torch.save(agent_mt.state_dict(), os.path.join(out_dir, "checkpoint_ep400.pt"))
+            if ep == 1 or ep % 20 == 0 or ep == episodes:
+                torch.save(agent_mt.state_dict(), os.path.join(out_dir, "checkpoint_latest.pt"))
                 with open(os.path.join(out_dir, "metrics_history.json"), "w", encoding="utf-8") as f:
                     json.dump(history_log, f, indent=2)
                 print(json.dumps(row), flush=True)
