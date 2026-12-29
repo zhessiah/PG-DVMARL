@@ -1,0 +1,38 @@
+# Experimental outputs, checkpoints, logs, and history files
+outputs/
+logs/
+*.log
+*.pt
+*.pth
+*.ckpt
+*.npy
+*.npz
+metrics_history.json
+scheduler_status.json
+best_config_selection.json
+eval_summary.json
+ablation_summary.json
+extra_jobs.json*
+
+# Generated OpenDSS circuit files & temp artifacts
+envs/circuits/**/master.dss
+*.dss.tmp.*
+
+# Python, PyTorch, and compiler caches
+__pycache__/
+*.py[cod]
+*.egg-info/
+.inductor_cache/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# IDE, OS, and scratch files
+.history/
+.vscode/
+.idea/
+*.tmp
+*.bak
+.DS_Store
+Thumbs.db
+ccfa-workfiles/
