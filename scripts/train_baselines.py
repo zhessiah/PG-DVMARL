@@ -28,6 +28,43 @@ from pg_dvmarl_grid.baselines.safety_layer_marl import (
 from pg_dvmarl_grid.envs.adn_marl_env import ActiveDistributionNetworkEnv
 
 
+def _maybe_resume_baseline(
+    algo: str,
+    out_dir: str,
+    target_episodes: int,
+    agent: Any,
+    device: torch.device,
+) -> tuple[int, int, int, list[Dict[str, Any]], tuple[float, float], bool]:
+    """Resume baseline agent state & history from checkpoint_latest.pt if present."""
+    latest_ckpt = os.path.join(out_dir, "checkpoint_latest.pt")
+    mh_path = os.path.join(out_dir, "metrics_history.json")
+    if not (os.path.exists(latest_ckpt) and os.path.exists(mh_path)):
+        return 1, 0, 0, [], (float("inf"), float("inf")), False
+    with open(mh_path, "r", encoding="utf-8") as f:
+        loaded_hist = json.load(f)
+    if not isinstance(loaded_hist, list) or len(loaded_hist) == 0:
+        return 1, 0, 0, [], (float("inf"), float("inf")), False
+    start_ep = int(loaded_hist[-1].get("episode", 0)) + 1
+    total_steps = int(loaded_hist[-1].get("total_steps", 0))
+    cum_viols = int(loaded_hist[-1].get("cum_train_violations", 0))
+    best_sc = (float("inf"), float("inf"))
+    for r in loaded_hist:
+        if "ep_viol_steps" in r and "ep_cost_usd" in r:
+            sc = (float(r["ep_viol_steps"]), float(r["ep_cost_usd"]))
+            if sc < best_sc:
+                best_sc = sc
+    if start_ep <= target_episodes:
+        agent.load_state_dict(torch.load(latest_ckpt, map_location=device, weights_only=False))
+        print(
+            f"[RESUME] algo={algo} start_ep={start_ep}/{target_episodes} "
+            f"(loaded checkpoint_latest.pt, best_ep_score={best_sc})",
+            flush=True,
+        )
+    else:
+        print(f"[RESUME] algo={algo} already complete ({start_ep - 1}/{target_episodes})", flush=True)
+    return start_ep, total_steps, cum_viols, loaded_hist, best_sc, True
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train MARL baselines on 3-phase ADN")
     parser.add_argument(
@@ -44,6 +81,7 @@ def main() -> None:
     parser.add_argument("--warmup-steps", type=int, default=-1)
     parser.add_argument("--batch-size", type=int, default=-1)
     parser.add_argument("--buffer-capacity", type=int, default=-1)
+    parser.add_argument("--resume", action="store_true", help="Resume from checkpoint_latest.pt if present")
     args = parser.parse_args()
 
     with open(args.config, "r", encoding="utf-8") as f:
@@ -93,7 +131,14 @@ def main() -> None:
             total_train_episodes=episodes,
             device=device,
         )
-        for ep in range(1, episodes + 1):
+        start_ep = 1
+        if args.resume:
+            start_ep, total_steps, cum_train_violations, history_log, best_ep_score, _ = _maybe_resume_baseline(
+                args.algo, out_dir, episodes, agent, device
+            )
+            if start_ep > episodes:
+                return
+        for ep in range(start_ep, episodes + 1):
             ep_topo = train_topo_ids[(ep - 1) % len(train_topo_ids)] if len(train_topo_ids) > 1 else train_topo_ids[0]
             obs = env.reset(seed=seed * 10000 + ep, topo_id=ep_topo)
             traj = []
@@ -155,7 +200,14 @@ def main() -> None:
 
     elif args.algo == "mappo_lag":
         agent_lag = MAPPOLagrangianAgent(n_act=env.n_act, cfg=cfg, device=device)
-        for ep in range(1, episodes + 1):
+        start_ep = 1
+        if args.resume:
+            start_ep, total_steps, cum_train_violations, history_log, best_ep_score, _ = _maybe_resume_baseline(
+                args.algo, out_dir, episodes, agent_lag, device
+            )
+            if start_ep > episodes:
+                return
+        for ep in range(start_ep, episodes + 1):
             ep_topo = train_topo_ids[(ep - 1) % len(train_topo_ids)] if len(train_topo_ids) > 1 else train_topo_ids[0]
             obs = env.reset(seed=seed * 10000 + ep, topo_id=ep_topo)
             traj = []
@@ -238,7 +290,17 @@ def main() -> None:
         noise_init = float(cfg.get("explore_noise_init", 0.15))
         noise_final = float(cfg.get("explore_noise_final", 0.03))
 
-        for ep in range(1, episodes + 1):
+        start_ep = 1
+        resumed = False
+        if args.resume:
+            start_ep, total_steps, cum_train_violations, history_log, best_ep_score, resumed = _maybe_resume_baseline(
+                args.algo, out_dir, episodes, agent_mt, device
+            )
+            if start_ep > episodes:
+                return
+        eff_warmup = min(warmup, 512) if resumed else warmup
+
+        for ep in range(start_ep, episodes + 1):
             frac = min(1.0, float(ep - 1) / float(max(1, episodes - 1)))
             exp_noise = noise_init + frac * (noise_final - noise_init)
             ep_topo = train_topo_ids[(ep - 1) % len(train_topo_ids)] if len(train_topo_ids) > 1 else train_topo_ids[0]
@@ -259,7 +321,7 @@ def main() -> None:
 
                 buffer.add(obs, act, r_t, h_t, next_obs, term)
                 obs = next_obs
-                if len(buffer) >= max(warmup, bsz) and (total_steps % update_freq == 0):
+                if len(buffer) >= max(eff_warmup, bsz) and (total_steps % update_freq == 0):
                     upd.update(agent_mt.update(buffer.sample(bsz, rng=rng)))
                 if term or trunc:
                     break
@@ -307,7 +369,17 @@ def main() -> None:
         warmup = int(cfg.get("warmup_steps", 512))
         bsz = int(cfg.get("batch_size", 128))
 
-        for ep in range(1, episodes + 1):
+        start_ep = 1
+        resumed = False
+        if args.resume:
+            start_ep, total_steps, cum_train_violations, history_log, best_ep_score, resumed = _maybe_resume_baseline(
+                args.algo, out_dir, episodes, agent_sl, device
+            )
+            if start_ep > episodes:
+                return
+        eff_warmup = min(warmup, 512) if resumed else warmup
+
+        for ep in range(start_ep, episodes + 1):
             ep_topo = train_topo_ids[(ep - 1) % len(train_topo_ids)] if len(train_topo_ids) > 1 else train_topo_ids[0]
             obs = env.reset(seed=seed * 10000 + ep, topo_id=ep_topo)
             ep_cost = 0.0
@@ -327,7 +399,7 @@ def main() -> None:
 
                 buffer.add(obs, a_proj, r_t, h_t, next_obs, term)
                 obs = next_obs
-                if len(buffer) >= max(warmup, bsz):
+                if len(buffer) >= max(eff_warmup, bsz):
                     upd = agent_sl.update(buffer.sample(bsz, rng=rng))
                 if term or trunc:
                     break

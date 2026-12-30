@@ -103,6 +103,7 @@ def main() -> None:
     parser.add_argument("--buffer-capacity", type=int, default=-1)
     parser.add_argument("--run-name", type=str, default="")
     parser.add_argument("--compile", action="store_true", help="Enable torch.compile Triton kernel fusion")
+    parser.add_argument("--resume", action="store_true", help="Resume from checkpoint_latest.pt if present")
     args = parser.parse_args()
 
     with open(args.config, "r", encoding="utf-8") as f:
@@ -170,6 +171,43 @@ def main() -> None:
     cum_train_violations = 0
     history_log = []
     best_eval_score = (float("inf"), 1, float("inf"))
+    start_ep = 1
+    resumed = False
+
+    if args.resume:
+        latest_ckpt = os.path.join(out_dir, "checkpoint_latest.pt")
+        mh_path = os.path.join(out_dir, "metrics_history.json")
+        if os.path.exists(latest_ckpt) and os.path.exists(mh_path):
+            with open(mh_path, "r", encoding="utf-8") as f:
+                loaded_hist = json.load(f)
+            if isinstance(loaded_hist, list) and len(loaded_hist) > 0:
+                history_log = loaded_hist
+                start_ep = int(history_log[-1].get("episode", 0)) + 1
+                if start_ep > args.episodes:
+                    print(f"[PG-DVMARL] Already completed ({start_ep - 1}/{args.episodes}): {out_dir}", flush=True)
+                    if writer is not None:
+                        writer.close()
+                    return
+                total_steps = int(history_log[-1].get("total_steps", 0))
+                cum_train_violations = int(history_log[-1].get("cum_train_violations", 0))
+                for r in history_log:
+                    if "eval_vvr" in r and "eval_daily_cost_usd" in r:
+                        sc = (
+                            round(float(r["eval_vvr"]), 4),
+                            int(float(r.get("eval_max_theta_hs_c", 0.0)) > 110.0),
+                            float(r["eval_daily_cost_usd"]),
+                        )
+                        if sc < best_eval_score:
+                            best_eval_score = sc
+                agent.load_state_dict(torch.load(latest_ckpt, map_location=device, weights_only=False))
+                resumed = True
+                print(
+                    f"[PG-DVMARL] Resuming from episode {start_ep}/{args.episodes} "
+                    f"(loaded checkpoint_latest.pt, best_eval_score={best_eval_score})",
+                    flush=True,
+                )
+
+    eff_warmup = min(warmup_steps, 512) if resumed else warmup_steps
 
     print(
         f"[PG-DVMARL] Grid={grid_name} | N_act={env.n_act}, N_U={env.n_u} | "
@@ -177,7 +215,7 @@ def main() -> None:
         flush=True,
     )
 
-    for ep in range(1, args.episodes + 1):
+    for ep in range(start_ep, args.episodes + 1):
         frac = min(1.0, float(ep - 1) / max(1.0, float(args.episodes)))
         eps_noise = noise_init + frac * (noise_final - noise_init)
 
@@ -206,7 +244,7 @@ def main() -> None:
                 cum_train_violations += 1
             ep_shield_trig.append(info["shield_trigger_rate"])
 
-            if len(buffer) >= max(warmup_steps, batch_size) and (total_steps % update_freq == 0):
+            if len(buffer) >= max(eff_warmup, batch_size) and (total_steps % update_freq == 0):
                 batch = buffer.sample(batch_size, rng=rng)
                 last_update_metrics.update(agent.update(batch))
 

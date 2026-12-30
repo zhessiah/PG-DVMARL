@@ -90,13 +90,15 @@ def _is_run_complete(out_dir: str, target_eps: int) -> bool:
 
 
 def _max_slots(gid: int, tier: str, free_m: int, active_123: int) -> int:
-    """Up to 6 concurrent jobs per RTX 3090 (18 total across 3 GPUs), <= 4 heavy ieee123/GPU."""
-    if tier == "ieee123" and active_123 >= 4:
+    """Coexistence-friendly slots on 3x RTX 3090 (12-14 total alongside other users)."""
+    if tier == "ieee123" and active_123 >= 3:
         return 0
+    if free_m >= 18000:
+        return 5
     if free_m >= 12000:
-        return 6
-    if free_m >= 8000:
         return 4
+    if free_m >= 8000:
+        return 3
     if free_m >= 4500:
         return 2
     return 1
@@ -120,6 +122,7 @@ def _pg_job(
         "--seed", str(seed),
         "--eval-interval", "20",
         "--buffer-capacity", "80000",
+        "--resume",
         "--output-dir", out_dir,
     ]
     if use_compile:
@@ -157,6 +160,7 @@ def _baseline_job(
         "--episodes", str(episodes),
         "--seed", str(seed),
         "--buffer-capacity", "80000",
+        "--resume",
         "--output-dir", out_dir,
     ]
     est = 1050 if tier == "ieee123" else 650
@@ -511,8 +515,11 @@ def main() -> None:
     os.makedirs(LOG_DIR, exist_ok=True)
     os.makedirs(SPEC_DIR, exist_ok=True)
 
-    _prewarm(os.path.join(V6_CFG_DIR, "ieee33_multitopo_g10.yaml"), "ieee33_mt")
-    _prewarm(os.path.join(V6_CFG_DIR, "ieee123_multitopo_g10.yaml"), "ieee123_mt")
+    if not (os.path.isdir(INDUCTOR_CACHE) and len(os.listdir(INDUCTOR_CACHE)) > 0):
+        _prewarm(os.path.join(V6_CFG_DIR, "ieee33_multitopo_g10.yaml"), "ieee33_mt")
+        _prewarm(os.path.join(V6_CFG_DIR, "ieee123_multitopo_g10.yaml"), "ieee123_mt")
+    else:
+        _log(f"Skipping prewarm: Inductor cache populated ({len(os.listdir(INDUCTOR_CACHE))} entries)")
 
     all_jobs = build_queue()
     pending: List[Dict[str, Any]] = []
@@ -527,6 +534,24 @@ def main() -> None:
             done_ids.add(j["id"])
         else:
             pending.append(j)
+
+    # Prioritize interrupted partial jobs (closest to completion first!)
+    def _resume_sort_key(job: Dict[str, Any]) -> Tuple[int, int]:
+        mh_p = os.path.join(job["out_dir"], "metrics_history.json")
+        ck_p = os.path.join(job["out_dir"], "checkpoint_latest.pt")
+        if os.path.exists(ck_p) and os.path.exists(mh_p):
+            try:
+                mh = json.load(open(mh_p, "r", encoding="utf-8"))
+                if mh:
+                    cur_ep = int(mh[-1].get("episode", 0))
+                    return (0, max(0, int(job["target_eps"]) - cur_ep))
+            except Exception:
+                pass
+        return (1, 99999)
+
+    pending.sort(key=_resume_sort_key)
+    n_resumable = sum(1 for j in pending if _resume_sort_key(j)[0] == 0)
+    _log(f"Prioritized {n_resumable} resumable partial jobs at front of pending queue")
 
     phase_sets = {
         "U1_multitopo": {j["id"] for j in all_jobs if j["phase"] == "U1_multitopo"},
