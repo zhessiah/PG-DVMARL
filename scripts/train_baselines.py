@@ -78,6 +78,8 @@ def main() -> None:
 
     env = ActiveDistributionNetworkEnv(cfg)
     device = torch.device(args.device)
+    train_topo_ids = [int(x) for x in cfg.get("train_topo_ids", [0])]
+    store_dyn_adj = bool(float(cfg.get("comm_drop_prob", 0.0)) > 0.0)
 
     cum_train_violations = 0
     total_steps = 0
@@ -92,7 +94,8 @@ def main() -> None:
             device=device,
         )
         for ep in range(1, episodes + 1):
-            obs = env.reset(seed=seed * 10000 + ep, topo_id=0)
+            ep_topo = train_topo_ids[(ep - 1) % len(train_topo_ids)] if len(train_topo_ids) > 1 else train_topo_ids[0]
+            obs = env.reset(seed=seed * 10000 + ep, topo_id=ep_topo)
             traj = []
             ep_cost = 0.0
             ep_viols = 0
@@ -153,7 +156,8 @@ def main() -> None:
     elif args.algo == "mappo_lag":
         agent_lag = MAPPOLagrangianAgent(n_act=env.n_act, cfg=cfg, device=device)
         for ep in range(1, episodes + 1):
-            obs = env.reset(seed=seed * 10000 + ep, topo_id=0)
+            ep_topo = train_topo_ids[(ep - 1) % len(train_topo_ids)] if len(train_topo_ids) > 1 else train_topo_ids[0]
+            obs = env.reset(seed=seed * 10000 + ep, topo_id=ep_topo)
             traj = []
             ep_cost = 0.0
             ep_viols = 0
@@ -226,6 +230,7 @@ def main() -> None:
             n_mon=env.n_mon,
             topo_caches=env.topo_caches,
             device=device,
+            store_dynamic_adj=store_dyn_adj,
         )
         warmup = int(cfg.get("warmup_steps", 1024))
         bsz = int(cfg.get("batch_size", 256))
@@ -236,7 +241,8 @@ def main() -> None:
         for ep in range(1, episodes + 1):
             frac = min(1.0, float(ep - 1) / float(max(1, episodes - 1)))
             exp_noise = noise_init + frac * (noise_final - noise_init)
-            obs = env.reset(seed=seed * 10000 + ep, topo_id=0)
+            ep_topo = train_topo_ids[(ep - 1) % len(train_topo_ids)] if len(train_topo_ids) > 1 else train_topo_ids[0]
+            obs = env.reset(seed=seed * 10000 + ep, topo_id=ep_topo)
             ep_cost = 0.0
             ep_viols = 0
             upd: Dict[str, float] = {}
@@ -296,12 +302,14 @@ def main() -> None:
             n_mon=env.n_mon,
             topo_caches=env.topo_caches,
             device=device,
+            store_dynamic_adj=store_dyn_adj,
         )
         warmup = int(cfg.get("warmup_steps", 512))
         bsz = int(cfg.get("batch_size", 128))
 
         for ep in range(1, episodes + 1):
-            obs = env.reset(seed=seed * 10000 + ep, topo_id=0)
+            ep_topo = train_topo_ids[(ep - 1) % len(train_topo_ids)] if len(train_topo_ids) > 1 else train_topo_ids[0]
+            obs = env.reset(seed=seed * 10000 + ep, topo_id=ep_topo)
             ep_cost = 0.0
             ep_viols = 0
             upd: Dict[str, float] = {}

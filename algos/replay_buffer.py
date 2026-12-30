@@ -30,12 +30,14 @@ class GraphReplayBuffer:
         act_dim: int = 2,
         topo_caches: Dict[int, TopologyPhysicsCache] | None = None,
         device: torch.device | str = "cpu",
+        store_dynamic_adj: bool = False,
     ) -> None:
         self.capacity = int(capacity)
         self.n_act = int(n_act)
         self.n_u = int(n_u)
         self.n_mon = int(n_mon)
         self.device = torch.device(device)
+        self.store_dynamic_adj = bool(store_dynamic_adj)
 
         self.obs = np.zeros((self.capacity, n_act, obs_dim), dtype=np.float32)
         self.next_obs = np.zeros((self.capacity, n_act, obs_dim), dtype=np.float32)
@@ -49,6 +51,9 @@ class GraphReplayBuffer:
         self.next_node_mask = np.ones((self.capacity, n_u), dtype=np.float32)
         self.topo_ids = np.zeros((self.capacity,), dtype=np.int64)
         self.next_topo_ids = np.zeros((self.capacity,), dtype=np.int64)
+        if self.store_dynamic_adj:
+            self.obs_local_adj = np.zeros((self.capacity, n_act, n_act), dtype=np.uint8)
+            self.next_local_adj = np.zeros((self.capacity, n_act, n_act), dtype=np.uint8)
 
         self.ptr = 0
         self.size = 0
@@ -105,6 +110,9 @@ class GraphReplayBuffer:
         self.next_state[idx] = next_obs_dict["state_critic"]
         self.next_node_mask[idx] = next_obs_dict["node_mask"]
         self.next_topo_ids[idx] = int(next_obs_dict["topo_id"])
+        if self.store_dynamic_adj:
+            self.obs_local_adj[idx] = (obs_dict["local_adj"] > 0.5).astype(np.uint8)
+            self.next_local_adj[idx] = (next_obs_dict["local_adj"] > 0.5).astype(np.uint8)
 
         self.ptr = (self.ptr + 1) % self.capacity
         self.size = min(self.size + 1, self.capacity)
@@ -167,4 +175,7 @@ class GraphReplayBuffer:
                 batch["next_z_edge"] = self.z_edge_table[next_tids]
                 batch["next_local_adj"] = self.local_adj_table[next_tids]
                 batch["next_actor_edge"] = self.actor_edge_table[next_tids]
+        if self.store_dynamic_adj:
+            batch["local_adj"] = torch.as_tensor(self.obs_local_adj[indices], dtype=torch.float32, device=dev)
+            batch["next_local_adj"] = torch.as_tensor(self.next_local_adj[indices], dtype=torch.float32, device=dev)
         return batch

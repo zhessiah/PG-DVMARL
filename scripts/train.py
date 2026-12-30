@@ -147,6 +147,9 @@ def main() -> None:
         device=device,
     )
 
+    train_topo_ids = [int(x) for x in cfg.get("train_topo_ids", [0])]
+    store_dyn_adj = bool(float(cfg.get("comm_drop_prob", 0.0)) > 0.0)
+
     buffer = GraphReplayBuffer(
         capacity=int(cfg.get("buffer_capacity", 200000)),
         n_act=env.n_act,
@@ -154,6 +157,7 @@ def main() -> None:
         n_mon=env.n_mon,
         topo_caches=env.topo_caches,
         device=device,
+        store_dynamic_adj=store_dyn_adj,
     )
 
     warmup_steps = int(cfg.get("warmup_steps", 1024))
@@ -177,7 +181,8 @@ def main() -> None:
         frac = min(1.0, float(ep - 1) / max(1.0, float(args.episodes)))
         eps_noise = noise_init + frac * (noise_final - noise_init)
 
-        obs = env.reset(seed=seed * 10000 + ep, topo_id=0)
+        ep_topo = train_topo_ids[(ep - 1) % len(train_topo_ids)] if len(train_topo_ids) > 1 else train_topo_ids[0]
+        obs = env.reset(seed=seed * 10000 + ep, topo_id=ep_topo)
         ep_reward = 0.0
         ep_cost = 0.0
         ep_v_viols = 0
@@ -235,6 +240,10 @@ def main() -> None:
             row.update(eval_nom)
             row["n1_eval_vvr"] = eval_n1["eval_vvr"]
             row["n1_eval_cost_usd"] = eval_n1["eval_daily_cost_usd"]
+            if len(train_topo_ids) > 1 and 3 in env.topo_caches:
+                eval_holdout3 = evaluate_policy(env, agent, n_eval_episodes=2, base_seed=97000, topo_id=3)
+                row["holdout_topo3_vvr"] = eval_holdout3["eval_vvr"]
+                row["holdout_topo3_cost_usd"] = eval_holdout3["eval_daily_cost_usd"]
 
             if writer is not None:
                 for k, v in eval_nom.items():

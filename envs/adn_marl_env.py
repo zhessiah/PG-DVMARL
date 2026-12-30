@@ -59,6 +59,10 @@ class ActiveDistributionNetworkEnv:
         self.tau_z: float = float(cfg.get("tau_z", 0.05))
         self.z_noise_scale: float = float(cfg.get("z_noise_scale", 0.0))
 
+        # Cyber-physical packet-drop & AMI sensor noise (default 0.0 -> bit-exact nominal)
+        self.comm_drop_prob: float = float(cfg.get("comm_drop_prob", 0.0))
+        self.obs_noise_pu: float = float(cfg.get("obs_noise_pu", 0.0))
+
         # Economic reward coefficients (AC-OPF aligned)
         self.c_loss: float = float(cfg.get("c_loss", 0.0))
         self.c_curt: float = float(cfg.get("c_curt", 0.04))
@@ -168,6 +172,7 @@ class ActiveDistributionNetworkEnv:
 
     def _build_grid_specification(self, circuit_root: str, cfg: Dict[str, Any]) -> Dict[str, Any]:
         """Return canonical feeder configuration for `ieee33_unbalanced` or `ieee123`."""
+        bess_dur = float(cfg.get("bess_duration_h", 2.0))
         if "ieee123" in self.grid_name:
             cdir = os.path.join(circuit_root, "ieee123")
             master_dss = ensure_ieee123_dss(cdir)
@@ -188,7 +193,7 @@ class ActiveDistributionNetworkEnv:
             p_pv_peak[-2:] = 45.0
             p_bess_rat = np.where(der_types != 0, 85.0, 0.0)
             p_bess_rat[13] = 55.0  # 0.48 kV bus610 behind 300 kVA XFM1
-            e_bess_cap = p_bess_rat * 2.0  # 2-hour BESS duration (Section 4)
+            e_bess_cap = p_bess_rat * bess_dur  # configurable BESS duration (default 2h)
             s_inv_max = np.maximum(p_pv_peak, p_bess_rat) * 1.10
             s_inv_max = np.where(der_types == 2, (p_pv_peak + 0.45 * p_bess_rat) * 1.05, s_inv_max)
 
@@ -233,7 +238,7 @@ class ActiveDistributionNetworkEnv:
         der_types = np.array([2, 0, 1, 2, 0, 0, 0, 2, 0, 1, 2, 2], dtype=np.int64)
         p_pv_peak = np.array([360, 320, 0, 340, 380, 240, 180, 420, 130, 0, 400, 360], dtype=np.float64)
         p_bess_rat = np.array([200, 0, 180, 180, 0, 0, 0, 240, 0, 180, 240, 200], dtype=np.float64)
-        e_bess_cap = p_bess_rat * 2.0  # 2-hour storage (Section 4)
+        e_bess_cap = p_bess_rat * bess_dur  # configurable BESS duration (default 2h)
         s_inv_max = np.array([420, 350, 200, 380, 420, 265, 200, 480, 145, 200, 460, 400], dtype=np.float64)
 
         extra_mon = ["bus1", "bus2", "bus8", "bus14", "bus17", "bus21", "bus26", "bus31", "bus32"]
@@ -360,6 +365,13 @@ class ActiveDistributionNetworkEnv:
         obs_actor[:, 20] = cos_t
         obs_actor[:, 21] = 2.0 * rho_tr - 1.0
         obs_actor[:, 22] = np.clip(p_sub_norm, -2.0, 2.0)
+        if self.obs_noise_pu > 0.0:
+            v_noise = (self._rng.normal(0.0, self.obs_noise_pu, size=(self.n_act, 3)) / self.dv_ref) * pm_act
+            obs_actor[:, 0:3] = obs_actor[:, 0:3] + v_noise.astype(np.float32)
+            pq_jitter = 1.0 + self._rng.normal(
+                0.0, 0.02 * (self.obs_noise_pu / 0.003), size=(self.n_act, 3)
+            )
+            obs_actor[:, 6:9] = obs_actor[:, 6:9] * pq_jitter.astype(np.float32)
         obs_actor *= self.node_mask_u[: self.n_act, None]
 
         # 2. Critic global node state features: [N_U, 20]
@@ -386,9 +398,15 @@ class ActiveDistributionNetworkEnv:
         state_critic[self.tr_u_idx, 19] = 1.0  # is_tr flag
         state_critic *= self.node_mask_u[:, None]
 
+        local_adj_out = cache.local_adj.copy()
+        if self.comm_drop_prob > 0.0:
+            keep = (self._rng.random(local_adj_out.shape) >= self.comm_drop_prob).astype(np.float32)
+            np.fill_diagonal(keep, 1.0)
+            local_adj_out = local_adj_out * keep
+
         return {
             "obs_actor": obs_actor,
-            "local_adj": cache.local_adj.copy(),
+            "local_adj": local_adj_out,
             "actor_edge": cache.actor_edge_phys.copy(),
             "state_critic": state_critic,
             "z_edge": cache.z_edge_phys.copy(),
