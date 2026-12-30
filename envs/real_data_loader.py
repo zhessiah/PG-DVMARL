@@ -103,25 +103,29 @@ def sample_real_daily_profiles(
         orient_jit = float(rng.uniform(0.96, 1.04))
         pv_irrad[:, i] = np.clip(pv_d[:, col] * orient_jit * float(pv_scale), 0.0, 1.30)
 
-    # 2. Asynchronous real household/commercial loads per (bus, phase)
-    load_mult = np.zeros((horizon, n_buses, 3), dtype=np.float64)
+    # 2. Feeder-cluster aggregated real household/commercial loads (avoids artificial 10:1 phase imbalance)
     n_l = len(valid_load_cols)
     bus_offset = int(rng.integers(0, n_l))
+    bus_curves = np.zeros((horizon, n_buses), dtype=np.float64)
     for b in range(n_buses):
-        for ph in range(3):
-            col = valid_load_cols[(b * 3 + ph + bus_offset) % n_l]
-            jit = float(rng.uniform(0.94, 1.06))
-            load_mult[:, b, ph] = np.clip(load_d[:, col] * jit * float(load_scale), 0.20, 2.00)
+        c0 = valid_load_cols[(b + bus_offset) % n_l]
+        c1 = valid_load_cols[(b + bus_offset + 3) % n_l]
+        c2 = valid_load_cols[(b + bus_offset + 7) % n_l]
+        bus_curves[:, b] = 0.50 * load_d[:, c0] + 0.30 * load_d[:, c1] + 0.20 * load_d[:, c2]
+    phase_unbal = rng.normal(1.0, 0.07, size=(1, n_buses, 3))
+    temp_jit = rng.normal(0.0, 0.015, size=(horizon, n_buses, 3))
+    load_mult = np.clip(bus_curves[:, :, None] * phase_unbal * float(load_scale) + temp_jit, 0.25, 1.45)
 
     # 3. Real EV charger profiles (with realistic evening ramp fallback on zero-EV calendar days)
     t_hr = np.arange(horizon, dtype=np.float64) * 0.25
-    size_norm = min(1.0, 36.0 / float(max(1, n_buses)))
+    size_norm = 0.25 if n_buses > 200 else min(1.0, 36.0 / float(max(1, n_buses)))
     base_ev = float(ev_base_kw) if ev_base_kw is not None else 20.0
     ev_amp = base_ev * size_norm * float(ev_scale) * float(rng.uniform(0.85, 1.15))
 
     ev_active_cols = [j for j in range(ev_d.shape[1]) if np.max(ev_d[:, j]) > 0.05]
     ev_kw = np.zeros((horizon, n_buses), dtype=np.float64)
-    bus_ev_mask = rng.uniform(0.0, 1.0, size=(n_buses,)) < (0.06 if n_buses > 200 else 0.40)
+    ev_prob = 0.40
+    bus_ev_mask = rng.uniform(0.0, 1.0, size=(n_buses,)) < ev_prob
     ev_buses = np.nonzero(bus_ev_mask)[0]
 
     if ev_active_cols:
