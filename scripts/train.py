@@ -235,8 +235,18 @@ def main() -> None:
                 writer.add_scalar(f"loss/{k}", v, ep)
 
         if ep == 1 or ep % args.eval_interval == 0 or ep == args.episodes:
-            eval_nom = evaluate_policy(env, agent, n_eval_episodes=3, base_seed=90000, topo_id=0)
-            eval_n1 = evaluate_policy(env, agent, n_eval_episodes=1, base_seed=95000, topo_id=1)
+            prev_split = env.real_data_split
+            if env.real_data_path and prev_split == "train":
+                env.real_data_split = "test"
+            try:
+                eval_nom = evaluate_policy(env, agent, n_eval_episodes=3, base_seed=90000, topo_id=0)
+                eval_n1 = (
+                    evaluate_policy(env, agent, n_eval_episodes=1, base_seed=95000, topo_id=1)
+                    if 1 in env.topo_caches
+                    else eval_nom
+                )
+            finally:
+                env.real_data_split = prev_split
             row.update(eval_nom)
             row["n1_eval_vvr"] = eval_n1["eval_vvr"]
             row["n1_eval_cost_usd"] = eval_n1["eval_daily_cost_usd"]

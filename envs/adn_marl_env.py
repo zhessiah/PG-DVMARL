@@ -22,9 +22,11 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 
 from .circuits.circuit_builder import ensure_ieee123_dss, ensure_ieee33_unbalanced_dss
+from .circuits.ieee_eu_lv_setup import ensure_ieee_eu_lv_dss
 from .dss_wrapper import OpenDSSWrapper, TopologyScenario
 from .kron_physics import TopologyPhysicsCache, build_topology_physics_cache
 from .profiles import DailyScenarioProfiles, generate_daily_profiles
+from .real_data_loader import sample_real_daily_profiles
 from .thermal_bess import HeterogeneousDERBank, TransformerThermalConfig, TransformerThermalIntegrator
 from ..shields.local_vvw_shield import LocalVVWShield
 
@@ -75,6 +77,12 @@ class ActiveDistributionNetworkEnv:
         self.pv_scale: float = float(cfg.get("pv_scale", 1.0))
         self.ev_scale: float = float(cfg.get("ev_scale", 1.0))
         self.load_scale: float = float(cfg.get("load_scale", 1.0))
+        self.real_data_path: str = str(cfg.get("real_data_path", ""))
+        self.real_data_split: str = str(cfg.get("real_data_split", "train"))
+        self.s_base_kva: float = float(cfg.get("s_base_kva", 1000.0))
+        self.ev_base_kw: Optional[float] = (
+            float(cfg["ev_base_kw"]) if cfg.get("ev_base_kw") is not None else None
+        )
 
         # Build / locate OpenDSS circuit and default feeder layout
         base_circuit_root = cfg.get(
@@ -133,6 +141,7 @@ class ActiveDistributionNetworkEnv:
                 topo_id=tid,
                 k_hop=self.k_hop,
                 tau_z=self.tau_z,
+                s_base_kva=self.s_base_kva,
                 z_noise_scale=self.z_noise_scale,
                 rng=self._noise_rng,
             )
@@ -171,8 +180,48 @@ class ActiveDistributionNetworkEnv:
             self._has_mon_branch[u_idx] = True
 
     def _build_grid_specification(self, circuit_root: str, cfg: Dict[str, Any]) -> Dict[str, Any]:
-        """Return canonical feeder configuration for `ieee33_unbalanced` or `ieee123`."""
+        """Return canonical feeder configuration for `ieee33_unbalanced`, `ieee123`, or `ieee_eu_lv`."""
         bess_dur = float(cfg.get("bess_duration_h", 2.0))
+        if "eu_lv" in self.grid_name:
+            cdir = os.path.join(circuit_root, "ieee_eu_lv")
+            master_dss, cust_buses = ensure_ieee_eu_lv_dss(
+                cdir,
+                base_load_kw=float(cfg.get("eu_lv_base_load_kw", 7.0)),
+                vsource_pu=float(cfg.get("eu_lv_vsource_pu", 1.005)),
+            )
+            # 36 evenly distributed controllable customer DERs + 19 monitored customer buses + 0_tr => N_U = 56
+            # Kron-reduces all 906 buses down to exact 56-node electrical coupling graph!
+            n_cust = len(cust_buses)
+            act_pos = set(np.linspace(0, n_cust - 1, 36).round().astype(int).tolist())
+            # Guarantee exact 36 unique controllable DERs
+            for idx in range(n_cust):
+                if len(act_pos) >= 36:
+                    break
+                act_pos.add(idx)
+            act_buses = [cust_buses[i] for i in sorted(act_pos)]
+            extra_mon = [cust_buses[i] for i in range(n_cust) if i not in act_pos]
+            # Heterogeneous types: 14 PV-only (0), 6 BESS-only (1), 16 PV+BESS (2)
+            pattern = [2, 0, 0, 2, 1, 0, 2, 0, 2, 0, 1, 2, 0, 2, 0, 2, 0, 1]
+            der_types = np.array((pattern * 2)[: len(act_buses)], dtype=np.int64)
+            p_pv_peak = np.where(der_types != 1, 13.5, 0.0)
+            p_bess_rat = np.where(der_types != 0, 8.0, 0.0)
+            e_bess_cap = p_bess_rat * bess_dur
+            s_inv_max = np.full(len(act_buses), 16.5, dtype=np.float64)
+            return {
+                "master_dss": master_dss,
+                "slack_bus": "sourcebus",
+                "tr_mon_bus": "1",
+                "act_buses": act_buses,
+                "extra_mon_buses": extra_mon,
+                "monitored_branches": [("Line.LINE1", "0_tr")],
+                "topologies": [TopologyScenario(0, "nominal", open_lines=[], closed_ties=[])],
+                "der_types": der_types,
+                "s_inv_max_kva": s_inv_max,
+                "p_pv_peak_kw": p_pv_peak,
+                "e_bess_cap_kwh": e_bess_cap,
+                "p_bess_rat_kw": p_bess_rat,
+                "s_tr_rated_kva": float(cfg.get("s_tr_rated_kva", 800.0)),
+            }
         if "ieee123" in self.grid_name:
             cdir = os.path.join(circuit_root, "ieee123")
             master_dss = ensure_ieee123_dss(cdir)
@@ -439,16 +488,30 @@ class ActiveDistributionNetworkEnv:
             phase_mask_act=self.wrapper.phase_mask_u[: self.n_act],
         )
 
-        self.profiles = generate_daily_profiles(
-            rng=self._rng,
-            n_buses=len(self.wrapper.all_buses),
-            n_act=self.n_act,
-            horizon=self.horizon,
-            stress_mode=self.stress_mode,
-            pv_scale=self.pv_scale,
-            ev_scale=self.ev_scale,
-            load_scale=self.load_scale,
-        )
+        if self.real_data_path:
+            self.profiles = sample_real_daily_profiles(
+                npz_path=self.real_data_path,
+                split=self.real_data_split,
+                rng=self._rng,
+                n_buses=len(self.wrapper.all_buses),
+                n_act=self.n_act,
+                horizon=self.horizon,
+                pv_scale=self.pv_scale,
+                ev_scale=self.ev_scale,
+                load_scale=self.load_scale,
+                ev_base_kw=self.ev_base_kw,
+            )
+        else:
+            self.profiles = generate_daily_profiles(
+                rng=self._rng,
+                n_buses=len(self.wrapper.all_buses),
+                n_act=self.n_act,
+                horizon=self.horizon,
+                stress_mode=self.stress_mode,
+                pv_scale=self.pv_scale,
+                ev_scale=self.ev_scale,
+                load_scale=self.load_scale,
+            )
 
         self.der_bank.reset(self.profiles.init_soc)
 
