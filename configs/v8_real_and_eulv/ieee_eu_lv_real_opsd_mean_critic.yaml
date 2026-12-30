@@ -2,10 +2,10 @@ grid_name: ieee_eu_lv
 horizon: 96
 dt_min: 15.0
 stress_mode: viability_trap
-pv_scale: 1.15
-ev_scale: 1.25
+pv_scale: 1.25
+ev_scale: 1.0
 load_scale: 1.0
-s_tr_rated_kva: 800.0
+s_tr_rated_kva: 300.0
 v_min: 0.95
 v_max: 1.05
 dv_ref: 0.05
@@ -21,7 +21,7 @@ use_tou: true
 c_loss: 0.0
 c_curt: 0.04
 c_deg: 0.015
-c_scale: 15.0
+c_scale: 10.0
 alpha_cvar: 0.95
 delta_cap: 0.18
 delta_band: 0.08
@@ -51,9 +51,11 @@ use_lower_truncation: true
 use_em_projection: true
 use_impedance_bias: true
 s_base_kva: 200.0
-eu_lv_base_load_kw: 7.0
-eu_lv_vsource_pu: 1.005
-ev_base_kw: 4.0
+eu_lv_base_load_kw: 3.5
+eu_lv_vsource_pu: 1.015
+ev_base_kw: 6.0
 real_data_path: data/opsd_real_profiles_15min.npz
 real_data_split: train
 use_distributional_critic: false
+eu_lv_pv_peak_kw: 7.0
+eu_lv_bess_kw: 4.5

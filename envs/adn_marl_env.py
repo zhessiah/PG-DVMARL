@@ -200,13 +200,16 @@ class ActiveDistributionNetworkEnv:
                 act_pos.add(idx)
             act_buses = [cust_buses[i] for i in sorted(act_pos)]
             extra_mon = [cust_buses[i] for i in range(n_cust) if i not in act_pos]
+            # Realistic residential UK/EU single-phase rooftop systems (~5 kW PV, 3.5 kW / 7 kWh home BESS)
             # Heterogeneous types: 14 PV-only (0), 6 BESS-only (1), 16 PV+BESS (2)
             pattern = [2, 0, 0, 2, 1, 0, 2, 0, 2, 0, 1, 2, 0, 2, 0, 2, 0, 1]
             der_types = np.array((pattern * 2)[: len(act_buses)], dtype=np.int64)
-            p_pv_peak = np.where(der_types != 1, 13.5, 0.0)
-            p_bess_rat = np.where(der_types != 0, 8.0, 0.0)
+            pv_unit = float(cfg.get("eu_lv_pv_peak_kw", 5.0))
+            bess_unit = float(cfg.get("eu_lv_bess_kw", 3.5))
+            p_pv_peak = np.where(der_types != 1, pv_unit, 0.0)
+            p_bess_rat = np.where(der_types != 0, bess_unit, 0.0)
             e_bess_cap = p_bess_rat * bess_dur
-            s_inv_max = np.full(len(act_buses), 16.5, dtype=np.float64)
+            s_inv_max = np.full(len(act_buses), max(pv_unit, bess_unit) * 1.25, dtype=np.float64)
             return {
                 "master_dss": master_dss,
                 "slack_bus": "sourcebus",
