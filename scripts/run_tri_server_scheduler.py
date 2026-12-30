@@ -235,11 +235,11 @@ def _build_wxg_queue(run_root: str, log_dir: str) -> List[Dict[str, Any]]:
             _baseline_job(run_root, log_dir, f"x1_stress125_matd3_s{sd}", "X1_matd3_33", "matd3_lag", cfg33_st125, sd, 400, f"x1_stress125/matd3_lag_s{sd}", "ieee33")
         )
 
-    # X2: Priority 2 — Lightweight Multi-Season Baselines (27 runs x 400 ep;
-    # heavy matd3_lag multi-season runs are offloaded to wansen for balanced completion ETA)
+    # X2: Priority 2 — Complete Multi-Season Baselines (36 runs x 400 ep;
+    # completed summer/cloudy runs are auto-skipped via _is_run_complete)
     for season in ("summer_overvoltage", "cloudy_volatile", "winter_duck_ev"):
         cpath = os.path.join(V5_CFG_DIR, f"ieee33_{season}.yaml")
-        for alg in ("safety_layer", "mappo_lag", "dgppo"):
+        for alg in ("safety_layer", "mappo_lag", "dgppo", "matd3_lag"):
             for sd in (42, 43, 44):
                 jobs.append(
                     _baseline_job(run_root, log_dir, f"x2_ms_{season}_{alg}_s{sd}", "X2_ms_base33", alg, cpath, sd, 400, f"x2_multiseason33/{season}_{alg}_s{sd}", "ieee33")
@@ -256,8 +256,20 @@ def _build_wxg_queue(run_root: str, log_dir: str) -> List[Dict[str, Any]]:
             _baseline_job(run_root, log_dir, f"x3_i33_dgppo5x_s{sd}", "X3_ext10s_base33", "dgppo_5x", cfg33_g10, sd, 400, f"x3_ext10s33/dgppo_5x_s{sd}", "ieee33")
         )
 
-    # X4: Priority 4 — Multi-season & 7-day rolling evaluator (physical baselines + available MATD3 ckpts)
+    # X4: Priority 4 — Multi-season & 7-day rolling evaluator (physical baselines + X1 MATD3 ckpts)
     eval_out = os.path.join(run_root, "eval_ms7_wxg_baselines")
+    matd3_ckpts = [
+        os.path.join(run_root, f"x1_matd3_33/matd3_lag_s{sd}/checkpoint_best.pt")
+        for sd in range(42, 47)
+    ]
+    eval_cmd = [
+        ENV_PY, "-u", "-m", "pg_dvmarl_grid.scripts.eval_multiseason_and_7day",
+        "--config", cfg33_g10,
+        "--n-seeds", "5", "--base-seed", "80000",
+        "--output-dir", eval_out,
+    ]
+    if all(os.path.exists(p) for p in matd3_ckpts):
+        eval_cmd += ["--matd3-ckpts"] + matd3_ckpts
     jobs.append(
         {
             "id": "x4_eval_ms7_baselines",
@@ -268,15 +280,63 @@ def _build_wxg_queue(run_root: str, log_dir: str) -> List[Dict[str, Any]]:
             "target_eps": 0,
             "out_dir": eval_out,
             "log_path": os.path.join(log_dir, "x4_eval_ms7_baselines.log"),
-            "cmd": [
-                ENV_PY, "-u", "-m", "pg_dvmarl_grid.scripts.eval_multiseason_and_7day",
-                "--config", cfg33_g10,
-                "--n-seeds", "5", "--base-seed", "80000",
-                "--output-dir", eval_out,
-            ],
+            "cmd": eval_cmd,
             "attempts": 0,
         }
     )
+
+    # X5: Priority 5 — Wave 2 Extreme Stress & Noise Baseline Completion (18 runs, zero overlap)
+    for sd in (42, 43, 44):
+        jobs.append(
+            _baseline_job(run_root, log_dir, f"x5_stress125_dgppo5x_s{sd}", "X5_extra_stress33", "dgppo_5x", cfg33_st125, sd, 400, f"x5_stress125/dgppo_5x_s{sd}", "ieee33")
+        )
+    for alg in ("safety_layer", "mappo_lag", "dgppo"):
+        for sd in (45, 46):
+            jobs.append(
+                _baseline_job(run_root, log_dir, f"x5_stress125_{alg}_s{sd}", "X5_extra_stress33", alg, cfg33_st125, sd, 400, f"x5_stress125/{alg}_s{sd}", "ieee33")
+            )
+    cfg33_st140 = os.path.join(V5_CFG_DIR, "ieee33_stress140.yaml")
+    for alg in ("dgppo", "mappo_lag"):
+        for sd in (42, 43, 44):
+            jobs.append(
+                _baseline_job(run_root, log_dir, f"x5_stress140_{alg}_s{sd}", "X5_extra_stress33", alg, cfg33_st140, sd, 400, f"x5_stress140/{alg}_s{sd}", "ieee33")
+            )
+    cfg33_zn15 = os.path.join(V4_CFG_DIR, "ieee33_znoise15.yaml")
+    for sd in (42, 43, 44):
+        jobs.append(
+            _baseline_job(run_root, log_dir, f"x5_znoise15_matd3_s{sd}", "X5_extra_stress33", "matd3_lag", cfg33_zn15, sd, 400, f"x5_znoise15/matd3_lag_s{sd}", "ieee33")
+        )
+    return jobs
+
+
+def _build_wansen_v6_queue(run_root: str, log_dir: str) -> List[Dict[str, Any]]:
+    """Wave 2 on wansen (strictly VRAM-safe alongside co-located jobs)."""
+    jobs: List[Dict[str, Any]] = []
+    cfg123_g10 = os.path.join(V4_CFG_DIR, "ieee123_g10.yaml")
+
+    # W5: IEEE 123-Bus 10-Seed Baseline Extension (s47..s51, 20 runs)
+    for sd in (47, 48, 49, 50, 51):
+        jobs.append(
+            _baseline_job(run_root, log_dir, f"w5_i123_matd3_s{sd}", "W5_i123_ext10s", "matd3_lag", cfg123_g10, sd, 800, f"w5_ext10s123/matd3_lag_s{sd}", "ieee123")
+        )
+    for alg in ("safety_layer", "mappo_lag", "dgppo"):
+        for sd in (47, 48, 49, 50, 51):
+            jobs.append(
+                _baseline_job(run_root, log_dir, f"w5_i123_{alg}_s{sd}", "W5_i123_ext10s", alg, cfg123_g10, sd, 400, f"w5_ext10s123/{alg}_s{sd}", "ieee123")
+            )
+
+    # W6: IEEE 123-Bus Hyperparameter Sensitivity (8 configs x 3 seeds x 400 ep = 24 runs)
+    sens_123 = [
+        "ieee123_sens_dc08", "ieee123_sens_dc12", "ieee123_sens_dc26",
+        "ieee123_sens_cvar80", "ieee123_sens_cvar90", "ieee123_sens_cvar99",
+        "ieee123_sens_khop1", "ieee123_sens_khop3",
+    ]
+    for sn in sens_123:
+        cpath = os.path.join(V5_CFG_DIR, f"{sn}.yaml")
+        for sd in (42, 43, 44):
+            jobs.append(
+                _pg_job(run_root, log_dir, f"w6_{sn}_s{sd}", "W6_i123_sens", cpath, sd, 400, f"w6_sens123/{sn}_s{sd}", "ieee123", True)
+            )
     return jobs
 
 
@@ -318,27 +378,37 @@ def _max_slots(profile: str, gpu_id: int, tier: str, free_mib: int) -> int:
         if free_mib < 6000:
             return max(1, cap - 2)
         return cap
+    if profile == "wansen_v6":
+        # Strictly coexist with co-located jobs: never touch busy GPUs with < 18 GiB free
+        if free_mib < 18000:
+            return 0
+        if free_mib >= 38000:
+            return 4
+        if free_mib >= 26000:
+            return 2
+        return 1
     # wxg: 3x Tesla P100-16GB @ 125W
     return 4 if free_mib >= 3200 else (2 if free_mib >= 2400 else 1)
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Coordinated tri-server scheduler (wansen / wxg)")
-    parser.add_argument("--profile", type=str, required=True, choices=["wansen", "wxg"])
+    parser = argparse.ArgumentParser(description="Coordinated tri-server scheduler (wansen / wansen_v6 / wxg)")
+    parser.add_argument("--profile", type=str, required=True, choices=["wansen", "wansen_v6", "wxg"])
     parser.add_argument("--max-new-launch-hours", type=float, default=0.0)
     args = parser.parse_args()
 
     profile = args.profile
-    run_root = os.path.join(OUT_ROOT, f"campaign_v5_{profile}")
+    run_root_name = "campaign_v6_wansen" if profile == "wansen_v6" else f"campaign_v5_{profile}"
+    run_root = os.path.join(OUT_ROOT, run_root_name)
     log_dir = os.path.join(run_root, "logs")
     status_path = os.path.join(run_root, "scheduler_status.json")
     extra_jobs_path = os.path.join(run_root, "extra_jobs.json")
     os.makedirs(log_dir, exist_ok=True)
     os.makedirs(INDUCTOR_CACHE, exist_ok=True)
 
-    vram_margin = 4000 if profile == "wansen" else 2000
+    vram_margin = 16000 if profile == "wansen_v6" else (4000 if profile == "wansen" else 2000)
     max_launch_h = args.max_new_launch_hours if args.max_new_launch_hours > 0 else (14.5 if profile == "wxg" else 999.0)
-    cooldown_s = 20.0 if profile == "wansen" else 15.0
+    cooldown_s = 20.0 if profile.startswith("wansen") else 15.0
 
     if profile == "wansen":
         _prewarm_compile(os.path.join(V4_CFG_DIR, "ieee33_g10.yaml"), "ieee33_g10")
@@ -346,6 +416,8 @@ def main() -> None:
         _prewarm_compile(os.path.join(V4_CFG_DIR, "ieee123_g10.yaml"), "ieee123_g10")
         _prewarm_compile(os.path.join(V5_CFG_DIR, "ieee123_ab_mean_critic.yaml"), "ieee123_ab_mean_critic")
         all_jobs = _build_wansen_queue(run_root, log_dir)
+    elif profile == "wansen_v6":
+        all_jobs = _build_wansen_v6_queue(run_root, log_dir)
     else:
         all_jobs = _build_wxg_queue(run_root, log_dir)
 
