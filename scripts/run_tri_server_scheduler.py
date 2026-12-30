@@ -28,6 +28,8 @@ ENV_PY = os.environ.get("PG_DVMARL_PY", sys.executable)
 PROJ_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 V4_CFG_DIR = os.path.join(PROJ_DIR, "configs", "v4_marathon")
 V5_CFG_DIR = os.path.join(PROJ_DIR, "configs", "v5_tri_server")
+V6_CFG_DIR = os.path.join(PROJ_DIR, "configs", "v6_innovation")
+V7_CFG_DIR = os.path.join(PROJ_DIR, "configs", "v7_sync_wave")
 OUT_ROOT = os.path.join(PROJ_DIR, "outputs")
 INDUCTOR_CACHE = os.path.join(PROJ_DIR, ".inductor_cache")
 
@@ -340,8 +342,222 @@ def _build_wansen_v6_queue(run_root: str, log_dir: str) -> List[Dict[str, Any]]:
     return jobs
 
 
-def _prewarm_compile(cfg_path: str, label: str) -> None:
-    _log(f"Pre-warming Triton/Inductor cache for {label} ({cfg_path})...")
+def _build_wxg_v6_queue(run_root: str, log_dir: str) -> List[Dict[str, Any]]:
+    """Wave 2/3 synchronized IEEE 33-bus queue on wxg (109 jobs, ~14-16h across 3x P100)."""
+    jobs: List[Dict[str, Any]] = []
+    v5_wxg = os.path.join(OUT_ROOT, "campaign_v5_wxg")
+    cfg33_g10 = os.path.join(V4_CFG_DIR, "ieee33_g10.yaml")
+
+    # Y1: Eval jobs for completed campaign_v5_wxg (queued FIRST)
+    eval_10s_out = os.path.join(run_root, "eval_i33_10seed_baselines")
+    matd3_10 = [os.path.join(v5_wxg, f"x1_matd3_33/matd3_lag_s{s}/checkpoint_best.pt") for s in range(42, 52)]
+    dg_s47 = [os.path.join(v5_wxg, f"x3_ext10s33/dgppo_s{s}/checkpoint_best.pt") for s in range(47, 52)]
+    dg5_s47 = [os.path.join(v5_wxg, f"x3_ext10s33/dgppo_5x_s{s}/checkpoint_best.pt") for s in range(47, 52)]
+    mp_s47 = [os.path.join(v5_wxg, f"x3_ext10s33/mappo_lag_s{s}/checkpoint_best.pt") for s in range(47, 52)]
+    sl_s47 = [os.path.join(v5_wxg, f"x3_ext10s33/safety_layer_s{s}/checkpoint_best.pt") for s in range(47, 52)]
+    cmd_e1 = [
+        ENV_PY, "-u", "-m", "pg_dvmarl_grid.scripts.eval_and_latex",
+        "--config", cfg33_g10, "--n-seeds", "5", "--base-seed", "80000",
+        "--output-dir", eval_10s_out,
+    ]
+    for flag, plist in (
+        ("--matd3-ckpts", matd3_10),
+        ("--dgppo-ckpts", dg_s47),
+        ("--dgppo5x-ckpts", dg5_s47),
+        ("--mappo-ckpts", mp_s47),
+        ("--sl-ckpts", sl_s47),
+    ):
+        ok = [p for p in plist if os.path.exists(p)]
+        if ok:
+            cmd_e1 += [flag] + ok
+    jobs.append({
+        "id": "y1_eval_i33_10seed_baselines", "phase": "Y1_eval_v5_wxg", "kind": "eval",
+        "tier": "ieee33", "est_vram_mib": 700, "target_eps": 0, "out_dir": eval_10s_out,
+        "log_path": os.path.join(log_dir, "y1_eval_i33_10seed_baselines.log"), "cmd": cmd_e1, "attempts": 0,
+    })
+
+    eval_ms_out = os.path.join(run_root, "eval_i33_ms_7day_baselines")
+    cmd_e2 = [
+        ENV_PY, "-u", "-m", "pg_dvmarl_grid.scripts.eval_multiseason_and_7day",
+        "--config", cfg33_g10, "--n-seeds", "5", "--base-seed", "80000", "--skip-opf",
+        "--output-dir", eval_ms_out,
+    ]
+    for flag, plist in (
+        ("--matd3-ckpts", matd3_10[:5]),
+        ("--dgppo-ckpts", dg_s47),
+        ("--mappo-ckpts", mp_s47),
+        ("--sl-ckpts", sl_s47),
+    ):
+        ok = [p for p in plist if os.path.exists(p)]
+        if ok:
+            cmd_e2 += [flag] + ok
+    jobs.append({
+        "id": "y1_eval_i33_ms_baselines", "phase": "Y1_eval_v5_wxg", "kind": "eval",
+        "tier": "ieee33", "est_vram_mib": 700, "target_eps": 0, "out_dir": eval_ms_out,
+        "log_path": os.path.join(log_dir, "y1_eval_i33_ms_baselines.log"), "cmd": cmd_e2, "attempts": 0,
+    })
+
+    # Y2: Cyber 50% blackout & 100% zero-comm on IEEE 33-bus (34 runs)
+    c50 = os.path.join(V7_CFG_DIR, "ieee33_cyber_drop50_g10.yaml")
+    c50_m = os.path.join(V7_CFG_DIR, "ieee33_cyber_drop50_mean_critic.yaml")
+    for sd in range(42, 47):
+        jobs.append(_pg_job(run_root, log_dir, f"y2_d50_pg_s{sd}", "Y2_i33_cyber_blackout", c50, sd, 600, f"y2_cyber50/pg_s{sd}", "ieee33", False))
+        jobs.append(_baseline_job(run_root, log_dir, f"y2_d50_matd3_s{sd}", "Y2_i33_cyber_blackout", "matd3_lag", c50, sd, 600, f"y2_cyber50/matd3_lag_s{sd}", "ieee33"))
+    for sd in (42, 43, 44):
+        jobs.append(_pg_job(run_root, log_dir, f"y2_d50_mean_s{sd}", "Y2_i33_cyber_blackout", c50_m, sd, 600, f"y2_cyber50/mean_critic_s{sd}", "ieee33", False))
+        jobs.append(_baseline_job(run_root, log_dir, f"y2_d50_mappo_s{sd}", "Y2_i33_cyber_blackout", "mappo_lag", c50, sd, 400, f"y2_cyber50/mappo_lag_s{sd}", "ieee33"))
+        jobs.append(_baseline_job(run_root, log_dir, f"y2_d50_dgppo_s{sd}", "Y2_i33_cyber_blackout", "dgppo", c50, sd, 400, f"y2_cyber50/dgppo_s{sd}", "ieee33"))
+
+    c100 = os.path.join(V7_CFG_DIR, "ieee33_cyber_drop100_g10.yaml")
+    c100_m = os.path.join(V7_CFG_DIR, "ieee33_cyber_drop100_mean_critic.yaml")
+    for sd in (42, 43, 44, 45):
+        jobs.append(_pg_job(run_root, log_dir, f"y2_d100_pg_s{sd}", "Y2_i33_cyber_blackout", c100, sd, 600, f"y2_cyber100/pg_s{sd}", "ieee33", False))
+        jobs.append(_baseline_job(run_root, log_dir, f"y2_d100_matd3_s{sd}", "Y2_i33_cyber_blackout", "matd3_lag", c100, sd, 600, f"y2_cyber100/matd3_lag_s{sd}", "ieee33"))
+    for sd in (42, 43, 44):
+        jobs.append(_pg_job(run_root, log_dir, f"y2_d100_mean_s{sd}", "Y2_i33_cyber_blackout", c100_m, sd, 600, f"y2_cyber100/mean_critic_s{sd}", "ieee33", False))
+        jobs.append(_baseline_job(run_root, log_dir, f"y2_d100_mappo_s{sd}", "Y2_i33_cyber_blackout", "mappo_lag", c100, sd, 400, f"y2_cyber100/mappo_lag_s{sd}", "ieee33"))
+
+    # Y3: High AMI Sensor Noise (0.008 p.u. + 15% drop) on IEEE 33-bus (20 runs)
+    cn8 = os.path.join(V7_CFG_DIR, "ieee33_ami_noise008_g10.yaml")
+    cn8_m = os.path.join(V7_CFG_DIR, "ieee33_ami_noise008_mean_critic.yaml")
+    cn8_ns = os.path.join(V7_CFG_DIR, "ieee33_ami_noise008_no_shield_res.yaml")
+    for sd in range(42, 47):
+        jobs.append(_pg_job(run_root, log_dir, f"y3_ami008_pg_s{sd}", "Y3_i33_ami_noise008", cn8, sd, 600, f"y3_ami008/pg_s{sd}", "ieee33", False))
+        jobs.append(_baseline_job(run_root, log_dir, f"y3_ami008_matd3_s{sd}", "Y3_i33_ami_noise008", "matd3_lag", cn8, sd, 600, f"y3_ami008/matd3_lag_s{sd}", "ieee33"))
+    for sd in (42, 43, 44, 45):
+        jobs.append(_pg_job(run_root, log_dir, f"y3_ami008_mean_s{sd}", "Y3_i33_ami_noise008", cn8_m, sd, 600, f"y3_ami008/mean_critic_s{sd}", "ieee33", False))
+    for sd in (42, 43, 44):
+        jobs.append(_pg_job(run_root, log_dir, f"y3_ami008_nosh_s{sd}", "Y3_i33_ami_noise008", cn8_ns, sd, 600, f"y3_ami008/no_shield_res_s{sd}", "ieee33", False))
+        jobs.append(_baseline_job(run_root, log_dir, f"y3_ami008_mappo_s{sd}", "Y3_i33_ami_noise008", "mappo_lag", cn8, sd, 400, f"y3_ami008/mappo_lag_s{sd}", "ieee33"))
+
+    # Y4: IEEE 33-bus 10-seed ablation extension s47..s51 (25 runs)
+    ab33_cfgs = [
+        ("ab_mean_critic", os.path.join(V5_CFG_DIR, "ieee33_ab_mean_critic.yaml")),
+        ("ab_no_trunc", os.path.join(V4_CFG_DIR, "ieee33_ab_no_trunc.yaml")),
+        ("ab_single_step_bp", os.path.join(V4_CFG_DIR, "ieee33_ab_single_step_bp.yaml")),
+        ("ab_plain_gat", os.path.join(V4_CFG_DIR, "ieee33_ab_plain_gat.yaml")),
+        ("ab_no_shield_res", os.path.join(V4_CFG_DIR, "ieee33_ab_no_shield_res.yaml")),
+    ]
+    for name, cpath in ab33_cfgs:
+        for sd in range(47, 52):
+            jobs.append(_pg_job(run_root, log_dir, f"y4_i33_{name}_s{sd}", "Y4_i33_ablation_10s", cpath, sd, 600, f"y4_ab33_ext/{name}_s{sd}", "ieee33", False))
+
+    # Y5: BESS duration curve (0.5h, 1.5h) & shield weight c_sh curve (0.1, 0.6) (28 runs)
+    b05 = os.path.join(V7_CFG_DIR, "ieee33_bess05h_g10.yaml")
+    b05_m = os.path.join(V7_CFG_DIR, "ieee33_bess05h_mean_critic.yaml")
+    b15 = os.path.join(V7_CFG_DIR, "ieee33_bess15h_g10.yaml")
+    for sd in (42, 43, 44, 45):
+        jobs.append(_pg_job(run_root, log_dir, f"y5_b05_pg_s{sd}", "Y5_i33_bess_and_csh", b05, sd, 600, f"y5_bess05h/pg_s{sd}", "ieee33", False))
+        jobs.append(_baseline_job(run_root, log_dir, f"y5_b05_matd3_s{sd}", "Y5_i33_bess_and_csh", "matd3_lag", b05, sd, 600, f"y5_bess05h/matd3_lag_s{sd}", "ieee33"))
+        jobs.append(_pg_job(run_root, log_dir, f"y5_b15_pg_s{sd}", "Y5_i33_bess_and_csh", b15, sd, 600, f"y5_bess15h/pg_s{sd}", "ieee33", False))
+        jobs.append(_baseline_job(run_root, log_dir, f"y5_b15_matd3_s{sd}", "Y5_i33_bess_and_csh", "matd3_lag", b15, sd, 600, f"y5_bess15h/matd3_lag_s{sd}", "ieee33"))
+    for sd in (42, 43, 44):
+        jobs.append(_pg_job(run_root, log_dir, f"y5_b05_mean_s{sd}", "Y5_i33_bess_and_csh", b05_m, sd, 600, f"y5_bess05h/mean_critic_s{sd}", "ieee33", False))
+        jobs.append(_baseline_job(run_root, log_dir, f"y5_b05_sl_s{sd}", "Y5_i33_bess_and_csh", "safety_layer", b05, sd, 400, f"y5_bess05h/safety_layer_s{sd}", "ieee33"))
+    for cn in ("ieee33_csh01", "ieee33_csh06"):
+        cp = os.path.join(V7_CFG_DIR, f"{cn}.yaml")
+        for sd in (42, 43, 44):
+            jobs.append(_pg_job(run_root, log_dir, f"y5_{cn}_s{sd}", "Y5_i33_bess_and_csh", cp, sd, 500, f"y5_csh/{cn}_s{sd}", "ieee33", False))
+
+    return jobs
+
+
+def _build_wansen_v7_queue(run_root: str, log_dir: str) -> List[Dict[str, Any]]:
+    """Wave 3 heavy IEEE 123-bus queue on wansen GPUs 2 & 3 (119 jobs, ~15-16h)."""
+    jobs: List[Dict[str, Any]] = []
+    v5_wan = os.path.join(OUT_ROOT, "campaign_v5_wansen")
+    v6_wan = os.path.join(OUT_ROOT, "campaign_v6_wansen")
+    cfg123_g10 = os.path.join(V4_CFG_DIR, "ieee123_g10.yaml")
+
+    # W7: Eval job for completed campaign_v6_wansen 10-seed s47..s51 IEEE 123-bus
+    eval_123_out = os.path.join(run_root, "eval_i123_10seed_s47_51")
+    cmd_e = [
+        ENV_PY, "-u", "-m", "pg_dvmarl_grid.scripts.eval_and_latex",
+        "--config", cfg123_g10, "--n-seeds", "5", "--base-seed", "80000",
+        "--output-dir", eval_123_out,
+    ]
+    for flag, plist in (
+        ("--pg-ckpts", [os.path.join(v5_wan, f"w3_deep123_ext/ieee123_g10_s{s}/checkpoint_best.pt") for s in range(47, 52)]),
+        ("--matd3-ckpts", [os.path.join(v6_wan, f"w5_ext10s123/matd3_lag_s{s}/checkpoint_best.pt") for s in range(47, 52)]),
+        ("--sl-ckpts", [os.path.join(v6_wan, f"w5_ext10s123/safety_layer_s{s}/checkpoint_best.pt") for s in range(47, 52)]),
+        ("--mappo-ckpts", [os.path.join(v6_wan, f"w5_ext10s123/mappo_lag_s{s}/checkpoint_best.pt") for s in range(47, 52)]),
+        ("--dgppo-ckpts", [os.path.join(v6_wan, f"w5_ext10s123/dgppo_s{s}/checkpoint_best.pt") for s in range(47, 52)]),
+    ):
+        ok = [p for p in plist if os.path.exists(p)]
+        if ok:
+            cmd_e += [flag] + ok
+    jobs.append({
+        "id": "w7_eval_i123_s47_51", "phase": "W7_eval_v6_wansen", "kind": "eval",
+        "tier": "ieee123", "est_vram_mib": 1000, "target_eps": 0, "out_dir": eval_123_out,
+        "log_path": os.path.join(log_dir, "w7_eval_i123_s47_51.log"), "cmd": cmd_e, "attempts": 0,
+    })
+
+    # W8: IEEE 123-bus 10-seed ablation extension s47..s51 (25 runs)
+    ab123_cfgs = [
+        ("ab_mean_critic", os.path.join(V5_CFG_DIR, "ieee123_ab_mean_critic.yaml")),
+        ("ab_no_trunc", os.path.join(V4_CFG_DIR, "ieee123_ab_no_trunc.yaml")),
+        ("ab_single_step_bp", os.path.join(V4_CFG_DIR, "ieee123_ab_single_step_bp.yaml")),
+        ("ab_plain_gat", os.path.join(V4_CFG_DIR, "ieee123_ab_plain_gat.yaml")),
+        ("ab_no_shield_res", os.path.join(V4_CFG_DIR, "ieee123_ab_no_shield_res.yaml")),
+    ]
+    for name, cpath in ab123_cfgs:
+        for sd in range(47, 52):
+            jobs.append(_pg_job(run_root, log_dir, f"w8_i123_{name}_s{sd}", "W8_i123_ablation_10s", cpath, sd, 800, f"w8_ab123_ext/{name}_s{sd}", "ieee123", True))
+
+    # W9: Severe 25% impedance ledger error + ultra-shallow 0.5h BESS & 85% derated transformer (32 runs)
+    zn25 = os.path.join(V7_CFG_DIR, "ieee123_znoise25_g10.yaml")
+    zn25_pg = os.path.join(V7_CFG_DIR, "ieee123_znoise25_plain_gat.yaml")
+    for sd in range(42, 47):
+        jobs.append(_pg_job(run_root, log_dir, f"w9_zn25_pg_s{sd}", "W9_i123_znoise25_and_bess05h", zn25, sd, 800, f"w9_znoise25/pg_s{sd}", "ieee123", True))
+        jobs.append(_pg_job(run_root, log_dir, f"w9_zn25_plaingat_s{sd}", "W9_i123_znoise25_and_bess05h", zn25_pg, sd, 800, f"w9_znoise25/plain_gat_s{sd}", "ieee123", True))
+        jobs.append(_baseline_job(run_root, log_dir, f"w9_zn25_matd3_s{sd}", "W9_i123_znoise25_and_bess05h", "matd3_lag", zn25, sd, 800, f"w9_znoise25/matd3_lag_s{sd}", "ieee123"))
+
+    b05_123 = os.path.join(V7_CFG_DIR, "ieee123_bess05h_tr85_g10.yaml")
+    b05_123_m = os.path.join(V7_CFG_DIR, "ieee123_bess05h_tr85_mean_critic.yaml")
+    for sd in range(42, 47):
+        jobs.append(_pg_job(run_root, log_dir, f"w9_b05_pg_s{sd}", "W9_i123_znoise25_and_bess05h", b05_123, sd, 800, f"w9_bess05h123/pg_s{sd}", "ieee123", True))
+    for sd in (42, 43, 44, 45):
+        jobs.append(_pg_job(run_root, log_dir, f"w9_b05_mean_s{sd}", "W9_i123_znoise25_and_bess05h", b05_123_m, sd, 800, f"w9_bess05h123/mean_critic_s{sd}", "ieee123", True))
+        jobs.append(_baseline_job(run_root, log_dir, f"w9_b05_matd3_s{sd}", "W9_i123_znoise25_and_bess05h", "matd3_lag", b05_123, sd, 800, f"w9_bess05h123/matd3_lag_s{sd}", "ieee123"))
+        jobs.append(_baseline_job(run_root, log_dir, f"w9_b05_sl_s{sd}", "W9_i123_znoise25_and_bess05h", "safety_layer", b05_123, sd, 400, f"w9_bess05h123/safety_layer_s{sd}", "ieee123"))
+
+    # W10: Cyber 50% blackout & 100% zero-comm on IEEE 123-bus (26 runs)
+    c50_123 = os.path.join(V7_CFG_DIR, "ieee123_cyber_drop50_g10.yaml")
+    c50_123_m = os.path.join(V7_CFG_DIR, "ieee123_cyber_drop50_mean_critic.yaml")
+    for sd in range(42, 47):
+        jobs.append(_pg_job(run_root, log_dir, f"w10_d50_pg_s{sd}", "W10_i123_cyber_blackout", c50_123, sd, 800, f"w10_cyber50_123/pg_s{sd}", "ieee123", True))
+    for sd in (42, 43, 44, 45):
+        jobs.append(_baseline_job(run_root, log_dir, f"w10_d50_matd3_s{sd}", "W10_i123_cyber_blackout", "matd3_lag", c50_123, sd, 800, f"w10_cyber50_123/matd3_lag_s{sd}", "ieee123"))
+    for sd in (42, 43, 44):
+        jobs.append(_pg_job(run_root, log_dir, f"w10_d50_mean_s{sd}", "W10_i123_cyber_blackout", c50_123_m, sd, 800, f"w10_cyber50_123/mean_critic_s{sd}", "ieee123", True))
+        jobs.append(_baseline_job(run_root, log_dir, f"w10_d50_mappo_s{sd}", "W10_i123_cyber_blackout", "mappo_lag", c50_123, sd, 400, f"w10_cyber50_123/mappo_lag_s{sd}", "ieee123"))
+
+    c100_123 = os.path.join(V7_CFG_DIR, "ieee123_cyber_drop100_g10.yaml")
+    c100_123_m = os.path.join(V7_CFG_DIR, "ieee123_cyber_drop100_mean_critic.yaml")
+    for sd in range(42, 47):
+        jobs.append(_pg_job(run_root, log_dir, f"w10_d100_pg_s{sd}", "W10_i123_cyber_blackout", c100_123, sd, 800, f"w10_cyber100_123/pg_s{sd}", "ieee123", True))
+    for sd in (42, 43, 44):
+        jobs.append(_pg_job(run_root, log_dir, f"w10_d100_mean_s{sd}", "W10_i123_cyber_blackout", c100_123_m, sd, 800, f"w10_cyber100_123/mean_critic_s{sd}", "ieee123", True))
+        jobs.append(_baseline_job(run_root, log_dir, f"w10_d100_matd3_s{sd}", "W10_i123_cyber_blackout", "matd3_lag", c100_123, sd, 800, f"w10_cyber100_123/matd3_lag_s{sd}", "ieee123"))
+
+    # W11: IEEE 123-bus mechanism (M, K_M) + 15-seed flagship + dgppo_5x 10s + multitopo s47..51 (35 runs)
+    for mn in ("ieee123_quant16", "ieee123_quant32", "ieee123_quant128", "ieee123_km1", "ieee123_km5"):
+        cp = os.path.join(V7_CFG_DIR, f"{mn}.yaml")
+        for sd in (42, 43, 44, 45):
+            jobs.append(_pg_job(run_root, log_dir, f"w11_{mn}_s{sd}", "W11_i123_mechanism_and_flagship", cp, sd, 600, f"w11_mech123/{mn}_s{sd}", "ieee123", True))
+    for sd in range(52, 57):
+        jobs.append(_pg_job(run_root, log_dir, f"w11_i123_g10_s{sd}", "W11_i123_mechanism_and_flagship", cfg123_g10, sd, 800, f"w11_flagship15s/ieee123_g10_s{sd}", "ieee123", True))
+    for sd in range(47, 52):
+        jobs.append(_baseline_job(run_root, log_dir, f"w11_i123_dgppo5x_s{sd}", "W11_i123_mechanism_and_flagship", "dgppo_5x", cfg123_g10, sd, 400, f"w11_dgppo5x_ext/dgppo_5x_s{sd}", "ieee123"))
+    c123_mt = os.path.join(V6_CFG_DIR, "ieee123_multitopo_g10.yaml")
+    for sd in range(47, 52):
+        jobs.append(_pg_job(run_root, log_dir, f"w11_i123_mt_pg_s{sd}", "W11_i123_mechanism_and_flagship", c123_mt, sd, 800, f"w11_multitopo_ext/pg_s{sd}", "ieee123", True))
+
+    return jobs
+
+
+def _prewarm_compile(cfg_path: str, label: str, gpu_id: str = "0") -> None:
+    _log(f"Pre-warming Triton/Inductor cache for {label} ({cfg_path}) on GPU {gpu_id}...")
     code = r"""
 import sys, yaml, torch
 from pg_dvmarl_grid.envs.adn_marl_env import ActiveDistributionNetworkEnv
@@ -365,11 +581,11 @@ torch.cuda.synchronize()
 print("[Prewarm OK]", sys.argv[1])
 """
     env = dict(BASE_ENV)
-    env["CUDA_VISIBLE_DEVICES"] = "0"
+    env["CUDA_VISIBLE_DEVICES"] = str(gpu_id)
     subprocess.run([ENV_PY, "-u", "-c", code, cfg_path], env=env, check=True)
 
 
-def _max_slots(profile: str, gpu_id: int, tier: str, free_mib: int) -> int:
+def _max_slots(profile: str, gpu_id: int, tier: str, free_mib: int, elapsed_s: float = 99999.0) -> int:
     if profile == "wansen":
         if tier == "ieee123":
             cap = {0: 2, 1: 2, 2: 3, 3: 3}.get(gpu_id, 2)
@@ -387,18 +603,39 @@ def _max_slots(profile: str, gpu_id: int, tier: str, free_mib: int) -> int:
         if free_mib >= 26000:
             return 2
         return 1
+    if profile == "wansen_v7":
+        # Strictly avoid GPUs 0 & 1 occupied by other users (< 18 GiB free)
+        if free_mib < 18000:
+            return 0
+        if free_mib >= 40000:
+            return 5
+        if free_mib >= 32000:
+            return 4
+        if free_mib >= 24000:
+            return 2
+        return 1
+    if profile == "wxg_v6":
+        # Keep GPU 0 at 2 extra jobs for first 25 min while pg_dvmarl_wxg drains its last 2 jobs
+        if gpu_id == 0 and elapsed_s < 1500.0:
+            return 2 if free_mib >= 3200 else 1
+        return 4 if free_mib >= 3200 else (2 if free_mib >= 2400 else 1)
     # wxg: 3x Tesla P100-16GB @ 125W
     return 4 if free_mib >= 3200 else (2 if free_mib >= 2400 else 1)
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Coordinated tri-server scheduler (wansen / wansen_v6 / wxg)")
-    parser.add_argument("--profile", type=str, required=True, choices=["wansen", "wansen_v6", "wxg"])
+    parser = argparse.ArgumentParser(description="Coordinated tri-server scheduler (wansen / wansen_v6 / wansen_v7 / wxg / wxg_v6)")
+    parser.add_argument("--profile", type=str, required=True, choices=["wansen", "wansen_v6", "wansen_v7", "wxg", "wxg_v6"])
     parser.add_argument("--max-new-launch-hours", type=float, default=0.0)
     args = parser.parse_args()
 
     profile = args.profile
-    run_root_name = "campaign_v6_wansen" if profile == "wansen_v6" else f"campaign_v5_{profile}"
+    root_map = {
+        "wansen_v6": "campaign_v6_wansen",
+        "wansen_v7": "campaign_v7_wansen",
+        "wxg_v6": "campaign_v6_wxg",
+    }
+    run_root_name = root_map.get(profile, f"campaign_v5_{profile}")
     run_root = os.path.join(OUT_ROOT, run_root_name)
     log_dir = os.path.join(run_root, "logs")
     status_path = os.path.join(run_root, "scheduler_status.json")
@@ -406,9 +643,13 @@ def main() -> None:
     os.makedirs(log_dir, exist_ok=True)
     os.makedirs(INDUCTOR_CACHE, exist_ok=True)
 
-    vram_margin = 16000 if profile == "wansen_v6" else (4000 if profile == "wansen" else 2000)
-    max_launch_h = args.max_new_launch_hours if args.max_new_launch_hours > 0 else (14.5 if profile == "wxg" else 999.0)
-    cooldown_s = 20.0 if profile.startswith("wansen") else 15.0
+    vram_margin = 16000 if profile in ("wansen_v6", "wansen_v7") else (4000 if profile == "wansen" else 2000)
+    max_launch_h = (
+        args.max_new_launch_hours
+        if args.max_new_launch_hours > 0
+        else (16.5 if profile == "wxg_v6" else (14.5 if profile == "wxg" else 999.0))
+    )
+    cooldown_s = 15.0 if profile == "wansen_v7" else (20.0 if profile.startswith("wansen") else (10.0 if profile == "wxg_v6" else 15.0))
 
     if profile == "wansen":
         _prewarm_compile(os.path.join(V4_CFG_DIR, "ieee33_g10.yaml"), "ieee33_g10")
@@ -418,6 +659,10 @@ def main() -> None:
         all_jobs = _build_wansen_queue(run_root, log_dir)
     elif profile == "wansen_v6":
         all_jobs = _build_wansen_v6_queue(run_root, log_dir)
+    elif profile == "wansen_v7":
+        all_jobs = _build_wansen_v7_queue(run_root, log_dir)
+    elif profile == "wxg_v6":
+        all_jobs = _build_wxg_v6_queue(run_root, log_dir)
     else:
         all_jobs = _build_wxg_queue(run_root, log_dir)
 
@@ -563,7 +808,7 @@ def main() -> None:
                         continue
                     if free_m < cand["est_vram_mib"] + vram_margin:
                         continue
-                    slots = _max_slots(profile, gid, cand["tier"], free_m)
+                    slots = _max_slots(profile, gid, cand["tier"], free_m, elapsed_s=(now - t_start))
                     if cand["tier"] == "ieee123":
                         if active_123 >= slots or active_g >= slots + 1:
                             continue
