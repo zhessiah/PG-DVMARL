@@ -55,11 +55,11 @@ def _load_controller(
 ) -> Tuple[PolicyFn, bool]:
     """Instantiate deterministic policy callable and whether env local 2D shield is active."""
     if kind == "droop":
-        ctrl = IEEE1547DroopController(env)
+        ctrl = IEEE1547DroopController()
         return (lambda e, o: ctrl.select_action(e, o)), False
     if kind == "admm":
-        ctrl_admm = DistributedADMMController(env, max_iters=50)
-        return (lambda e, o: ctrl_admm.select_action(e, o)), False
+        ctrl_admm = DistributedADMMController()
+        return (lambda e, o: ctrl_admm.select_action(e)), False
 
     if not ckpt_path or not os.path.exists(ckpt_path):
         raise FileNotFoundError(f"Missing checkpoint for {kind}: {ckpt_path}")

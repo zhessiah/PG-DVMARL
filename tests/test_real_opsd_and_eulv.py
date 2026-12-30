@@ -44,7 +44,7 @@ def test_opsd_chronological_split_and_ieee123_rollout() -> None:
     obs = env.reset(seed=42, topo_id=0)
     assert np.all(np.isfinite(obs["obs_actor"]))
     assert np.all(np.isfinite(obs["state_critic"]))
-    droop = IEEE1547DroopController(env)
+    droop = IEEE1547DroopController()
     for _ in range(env.horizon):
         act = droop.select_action(env, obs)
         obs, r_t, h_t, term, trunc, info = env.step(act)

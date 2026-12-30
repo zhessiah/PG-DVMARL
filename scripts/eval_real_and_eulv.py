@@ -42,11 +42,11 @@ def _load_ctrl(
     device: torch.device,
 ) -> Tuple[PolicyFn, bool]:
     if kind == "droop":
-        ctrl = IEEE1547DroopController(probe_env)
+        ctrl = IEEE1547DroopController()
         return (lambda e, o: ctrl.select_action(e, o)), False
     if kind == "admm":
-        admm = DistributedADMMController(probe_env, max_iters=50)
-        return (lambda e, o: admm.select_action(e, o)), False
+        admm = DistributedADMMController()
+        return (lambda e, o: admm.select_action(e)), False
 
     ckpt_cfg = dict(base_cfg)
     res_yaml = os.path.join(os.path.dirname(ckpt_path or ""), "config_resolved.yaml")
