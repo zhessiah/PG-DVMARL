@@ -109,6 +109,7 @@ def _pg_job(
         "--seed", str(seed),
         "--eval-interval", "20",
         "--buffer-capacity", "80000",
+        "--resume",
         "--output-dir", out_dir,
     ]
     if use_compile:
@@ -148,6 +149,7 @@ def _baseline_job(
         "--episodes", str(episodes),
         "--seed", str(seed),
         "--buffer-capacity", "80000",
+        "--resume",
         "--output-dir", out_dir,
     ]
     est = 1050 if tier == "ieee123" else 650
@@ -556,6 +558,33 @@ def _build_wansen_v7_queue(run_root: str, log_dir: str) -> List[Dict[str, Any]]:
     return jobs
 
 
+def _build_wxg_v7_queue(run_root: str, log_dir: str) -> List[Dict[str, Any]]:
+    """Wave 4 on wxg: 28 offloaded U5b mechanism runs + 25 deferred Y4 10-seed ablations = 53 runs."""
+    jobs: List[Dict[str, Any]] = []
+    # Z1: Offload U5b IEEE 33-bus quantile granularity M & E-M steps K_M from wuxi (28 runs)
+    for name in ("ieee33_quant8", "ieee33_quant16", "ieee33_quant32", "ieee33_quant128", "ieee33_km1", "ieee33_km2", "ieee33_km5"):
+        cp = os.path.join(V6_CFG_DIR, f"{name}.yaml")
+        for sd in (42, 43, 44, 45):
+            jobs.append(
+                _pg_job(run_root, log_dir, f"z1_u5b_{name}_s{sd}", "Z1_offload_u5b_mech33", cp, sd, 500, f"z1_mech33/{name}_s{sd}", "ieee33", False)
+            )
+    # Z2: Finish deferred Y4 10-seed s47..s51 IEEE 33-bus ablations (writing into campaign_v6_wxg/y4_ab33_ext)
+    v6_wxg_root = os.path.join(OUT_ROOT, "campaign_v6_wxg")
+    ab33_cfgs = [
+        ("ab_mean_critic", os.path.join(V5_CFG_DIR, "ieee33_ab_mean_critic.yaml")),
+        ("ab_no_trunc", os.path.join(V4_CFG_DIR, "ieee33_ab_no_trunc.yaml")),
+        ("ab_single_step_bp", os.path.join(V4_CFG_DIR, "ieee33_ab_single_step_bp.yaml")),
+        ("ab_plain_gat", os.path.join(V4_CFG_DIR, "ieee33_ab_plain_gat.yaml")),
+        ("ab_no_shield_res", os.path.join(V4_CFG_DIR, "ieee33_ab_no_shield_res.yaml")),
+    ]
+    for name, cpath in ab33_cfgs:
+        for sd in range(47, 52):
+            jobs.append(
+                _pg_job(v6_wxg_root, log_dir, f"z2_i33_{name}_s{sd}", "Z2_finish_y4_ab33_10s", cpath, sd, 600, f"y4_ab33_ext/{name}_s{sd}", "ieee33", False)
+            )
+    return jobs
+
+
 def _prewarm_compile(cfg_path: str, label: str, gpu_id: str = "0") -> None:
     _log(f"Pre-warming Triton/Inductor cache for {label} ({cfg_path}) on GPU {gpu_id}...")
     code = r"""
@@ -619,13 +648,18 @@ def _max_slots(profile: str, gpu_id: int, tier: str, free_mib: int, elapsed_s: f
         if gpu_id == 0 and elapsed_s < 1500.0:
             return 2 if free_mib >= 3200 else 1
         return 4 if free_mib >= 3200 else (2 if free_mib >= 2400 else 1)
+    if profile == "wxg_v7":
+        # GPU 1 is 100% idle; keep GPUs 0 & 2 at 2 new jobs while pg_dvmarl_wxg_v6 drains its last 3 jobs
+        if gpu_id in (0, 2) and elapsed_s < 2400.0:
+            return 2 if free_mib >= 3200 else 1
+        return 4 if free_mib >= 3200 else (2 if free_mib >= 2400 else 1)
     # wxg: 3x Tesla P100-16GB @ 125W
     return 4 if free_mib >= 3200 else (2 if free_mib >= 2400 else 1)
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Coordinated tri-server scheduler (wansen / wansen_v6 / wansen_v7 / wxg / wxg_v6)")
-    parser.add_argument("--profile", type=str, required=True, choices=["wansen", "wansen_v6", "wansen_v7", "wxg", "wxg_v6"])
+    parser = argparse.ArgumentParser(description="Coordinated tri-server scheduler (wansen / wansen_v6 / wansen_v7 / wxg / wxg_v6 / wxg_v7)")
+    parser.add_argument("--profile", type=str, required=True, choices=["wansen", "wansen_v6", "wansen_v7", "wxg", "wxg_v6", "wxg_v7"])
     parser.add_argument("--max-new-launch-hours", type=float, default=0.0)
     args = parser.parse_args()
 
@@ -634,6 +668,7 @@ def main() -> None:
         "wansen_v6": "campaign_v6_wansen",
         "wansen_v7": "campaign_v7_wansen",
         "wxg_v6": "campaign_v6_wxg",
+        "wxg_v7": "campaign_v7_wxg",
     }
     run_root_name = root_map.get(profile, f"campaign_v5_{profile}")
     run_root = os.path.join(OUT_ROOT, run_root_name)
@@ -647,9 +682,9 @@ def main() -> None:
     max_launch_h = (
         args.max_new_launch_hours
         if args.max_new_launch_hours > 0
-        else (16.5 if profile == "wxg_v6" else (14.5 if profile == "wxg" else 999.0))
+        else (18.0 if profile == "wxg_v7" else (16.5 if profile == "wxg_v6" else (14.5 if profile == "wxg" else 999.0)))
     )
-    cooldown_s = 15.0 if profile == "wansen_v7" else (20.0 if profile.startswith("wansen") else (10.0 if profile == "wxg_v6" else 15.0))
+    cooldown_s = 15.0 if profile == "wansen_v7" else (20.0 if profile.startswith("wansen") else (10.0 if profile in ("wxg_v6", "wxg_v7") else 15.0))
 
     if profile == "wansen":
         _prewarm_compile(os.path.join(V4_CFG_DIR, "ieee33_g10.yaml"), "ieee33_g10")
@@ -663,6 +698,8 @@ def main() -> None:
         all_jobs = _build_wansen_v7_queue(run_root, log_dir)
     elif profile == "wxg_v6":
         all_jobs = _build_wxg_v6_queue(run_root, log_dir)
+    elif profile == "wxg_v7":
+        all_jobs = _build_wxg_v7_queue(run_root, log_dir)
     else:
         all_jobs = _build_wxg_queue(run_root, log_dir)
 
