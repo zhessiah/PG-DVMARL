@@ -45,11 +45,7 @@ pg_dvmarl_grid/
 │   ├── train.py                          # PG-DVMARL & ablation training + N-1 periodic evaluation
 │   ├── train_baselines.py                # Unified training entry for DGPPO / MAPPO-Lag / Safety Layer
 │   ├── eval_and_latex.py                 # 4-Scenario stress evaluator + Mann-Whitney U + LaTeX tables
-│   ├── eval_ablations.py                 # Multi-seed ablation evaluator & LaTeX table exporter
-│   ├── select_best_config.py             # Safety-first hyperparameter sweep ranking & config derivation
-│   ├── check_campaign_progress.py        # Live multi-GPU scheduler & run-history progress dashboard
-│   ├── run_v4_marathon_scheduler.py      # Dynamic VRAM-aware 3-GPU continuous experiment scheduler
-│   └── run_*.sh                          # Stage campaign launcher scripts
+│   └── eval_ablations.py                 # Multi-seed ablation evaluator & LaTeX table exporter
 └── tests/
     ├── test_pg_dvmarl_mandatory.py       # Mandatory physics & algorithm unit tests
     └── test_baselines_and_eval.py        # Baseline, ablation, topology, and evaluation tests
@@ -92,11 +88,6 @@ CUDA_VISIBLE_DEVICES=0 PYTHONPATH=.. \
     --full-ckpts ... --no-trunc-ckpts ... --single-step-ckpts ... \
     --plain-gat-ckpts ... --no-shield-ckpts ... \
     --output-dir pg_dvmarl_grid/outputs/eval_ieee33/ablations
-
-# 6. Launch Dynamic Multi-GPU Scheduler & Monitor Progress
-# Optional env vars: PG_DVMARL_PY=/path/to/python PG_DVMARL_ROOT=/path/to/pg_dvmarl_grid
-PYTHONPATH=.. python -u -m pg_dvmarl_grid.scripts.run_v4_marathon_scheduler
-PYTHONPATH=.. python -m pg_dvmarl_grid.scripts.check_campaign_progress
 ```
 
 ## Validated Optimal Hyperparameters (`g10`)
